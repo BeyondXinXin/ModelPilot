@@ -1,0 +1,7 @@
+ModelPilot.exe
+ModelPilot.exe~
+dist/
+*.log
+.tools/
+config/config.yaml
+logs/*.log
