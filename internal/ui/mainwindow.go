@@ -415,7 +415,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	buttonRow, _ := walk.NewComposite(basicGroup)
 	buttonRowLayout := walk.NewHBoxLayout()
 	buttonRowLayout.SetMargins(walk.Margins{})
-	buttonRowLayout.SetSpacing(8)
+	buttonRowLayout.SetSpacing(4)
 	buttonRow.SetLayout(buttonRowLayout)
 	grid.SetRange(buttonRow, walk.Rectangle{X: 0, Y: 2, Width: 6, Height: 1})
 
