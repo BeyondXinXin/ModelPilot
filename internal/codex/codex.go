@@ -172,19 +172,34 @@ func DetectCodex() (string, error) {
 // SyncCatalog 将 Codex 模型目录文件（model-catalogs/modelpilot.json）同步为激活模型列表。
 // 保留已有条目的完整定义，新模型使用默认条目；catalog 文件不存在时忽略。
 func SyncCatalog(activeModels []string) error {
-	path := filepath.Join(filepath.Dir(ConfigPath()), "model-catalogs", "modelpilot.json")
+	return syncModelListFile(filepath.Join(filepath.Dir(ConfigPath()), "model-catalogs", "modelpilot.json"), activeModels)
+}
+
+// SyncModelsCache 将 ChatGPT 应用的模型缓存（models_cache.json）同步为激活模型列表。
+// ChatGPT 桌面版优先读取该缓存展示模型列表，catalog 文件仅作后备。
+func SyncModelsCache(activeModels []string) error {
+	return syncModelListFile(filepath.Join(filepath.Dir(ConfigPath()), "models_cache.json"), activeModels)
+}
+
+// syncModelListFile 按激活模型列表重写模型列表文件（catalog 或 models_cache），
+// 保留顶层字段与已有条目的完整定义；文件不存在时忽略。
+func syncModelListFile(path string, activeModels []string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	var catalog struct {
-		Models []map[string]any `json:"models"`
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal(data, &wrapper); err != nil {
+		return fmt.Errorf("解析模型列表失败: %w", err)
 	}
-	if err := json.Unmarshal(data, &catalog); err != nil {
-		return fmt.Errorf("解析模型目录失败: %w", err)
+	var models []map[string]any
+	if raw, ok := wrapper["models"]; ok {
+		if err := json.Unmarshal(raw, &models); err != nil {
+			return fmt.Errorf("解析模型列表失败: %w", err)
+		}
 	}
-	bySlug := make(map[string]map[string]any, len(catalog.Models))
-	for _, model := range catalog.Models {
+	bySlug := make(map[string]map[string]any, len(models))
+	for _, model := range models {
 		if slug, _ := model["slug"].(string); slug != "" {
 			bySlug[slug] = model
 		}
@@ -197,12 +212,26 @@ func SyncCatalog(activeModels []string) error {
 		}
 		kept = append(kept, defaultCatalogEntry(name))
 	}
-	catalog.Models = kept
-	payload, err := json.MarshalIndent(catalog, "", "  ")
+	payload, err := json.MarshalIndent(wrapper, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, payload, 0644)
+	// 先替换 models 字段再序列化：直接改 wrapper 会丢失顺序，这里用结构化重写
+	return writeModelList(path, payload, kept)
+}
+
+// writeModelList 将 models 数组写回包装结构（保留顶层字段顺序）。
+func writeModelList(path string, payload []byte, models []map[string]any) error {
+	var wrapper map[string]any
+	if err := json.Unmarshal(payload, &wrapper); err != nil {
+		return err
+	}
+	wrapper["models"] = models
+	out, err := json.MarshalIndent(wrapper, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, out, 0644)
 }
 
 // defaultCatalogEntry 为目录中不存在的模型生成默认条目。
@@ -217,10 +246,26 @@ func defaultCatalogEntry(name string) map[string]any {
 			{"effort": "medium", "description": "Balanced speed and depth"},
 			{"effort": "high", "description": "Greater reasoning depth"},
 		},
-		"shell_type":         "shell_command",
-		"visibility":         "list",
-		"supported_in_api":   true,
-		"priority":           1000,
+		"shell_type":                     "shell_command",
+		"visibility":                     "list",
+		"supported_in_api":               true,
+		"priority":                       1000,
+		"additional_speed_tiers":         []string{"fast"},
+		"support_verbosity":              true,
+		"default_verbosity":              "low",
+		"apply_patch_tool_type":          "freeform",
+		"web_search_tool_type":           "text_and_image",
+		"supports_parallel_tool_calls":   true,
+		"supports_image_detail_original": true,
+		"context_window":                 200000,
+		"max_context_window":             200000,
+		"comp_hash":                      "2000",
+		"effective_context_window_percent": 95,
+		"input_modalities":               []string{"text"},
+		"supports_search_tool":           true,
+		"use_responses_lite":             true,
+		"tool_mode":                      "code_mode_only",
+		"multi_agent_version":            "v2",
 	}
 }
 

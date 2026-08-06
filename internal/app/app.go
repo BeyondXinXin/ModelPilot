@@ -93,6 +93,9 @@ func Main() {
 	if err := codex.SyncCatalog(modelNames); err != nil {
 		logger.Printf("同步 Codex 模型目录失败: %v", err)
 	}
+	if err := codex.SyncModelsCache(modelNames); err != nil {
+		logger.Printf("同步 ChatGPT 模型缓存失败: %v", err)
+	}
 	monitorContext, stopMonitor := context.WithCancel(context.Background())
 	go monitor.Run(monitorContext)
 	defer stopMonitor()

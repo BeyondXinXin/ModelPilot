@@ -156,9 +156,9 @@ func (ui *MainWindow) buildOverviewPage() error {
 	layout.SetSpacing(6)
 	page.SetLayout(layout)
 
-	// 服务信息行（顶部）
+	// 服务信息行（顶部）：高度固定为内容高度（walk 中 StretchFactor(0) 会被视为 1，
+	// 因此通过下方 Splitter 独占剩余空间 + 40 上限兜底实现），不随窗口尺寸拉伸
 	serviceRow, _ := walk.NewComposite(page)
-	// 顶行固定内容高度（最大 40 逻辑像素），剩余空间全部给中间的 Splitter
 	serviceRow.SetMinMaxSize(walk.Size{}, walk.Size{Width: 0, Height: 40})
 	serviceLayout := walk.NewHBoxLayout()
 	serviceLayout.SetMargins(walk.Margins{})
@@ -179,6 +179,9 @@ func (ui *MainWindow) buildOverviewPage() error {
 	if err != nil {
 		return err
 	}
+	// Splitter 独占全部剩余空间（大 StretchFactor），使顶部 API 地址行与底部统计行
+	// 始终保持内容高度（最低一行）；Splitter 内部供应商/模型默认按 1:1 等分
+	_ = layout.SetStretchFactor(splitter, 1000)
 
 	providerPane, _ := walk.NewComposite(splitter)
 	providerLayout := walk.NewVBoxLayout()
@@ -286,8 +289,8 @@ func (ui *MainWindow) buildOverviewPage() error {
 	})
 
 	// 底部状态行：重置统计在最前，右侧为服务状态红绿灯与启动/停止切换按钮
+	// 底行高度固定为内容高度（Splitter 独占剩余空间 + 40 上限兜底），不随窗口尺寸拉伸
 	statsRow, _ := walk.NewComposite(page)
-	// 底行固定内容高度（最大 40 逻辑像素，与顶部行等高），不随窗口尺寸拉伸
 	statsRow.SetMinMaxSize(walk.Size{}, walk.Size{Width: 0, Height: 40})
 	statsLayout := walk.NewHBoxLayout()
 	statsLayout.SetMargins(walk.Margins{})
@@ -865,6 +868,9 @@ func (ui *MainWindow) applyConfig() error {
 	}
 	if err := codex.SyncCatalog(modelNames); err != nil {
 		ui.logger.Printf("同步 Codex 模型目录失败: %v", err)
+	}
+	if err := codex.SyncModelsCache(modelNames); err != nil {
+		ui.logger.Printf("同步 ChatGPT 模型缓存失败: %v", err)
 	}
 	ui.refresh()
 	return nil
