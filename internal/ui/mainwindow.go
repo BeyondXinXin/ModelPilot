@@ -32,12 +32,12 @@ type MainWindow struct {
 	window  *walk.MainWindow
 	tabs    *walk.TabWidget
 
-	// 状态页
-	apiLabel    *walk.Label
-	stateLabel  *walk.Label
-	startButton *walk.PushButton
-	stopButton  *walk.PushButton
-	statsLabel  *walk.Label
+	// 总览页
+	apiLabel            *walk.Label
+	statsLabel          *walk.Label
+	serviceToggleButton *walk.PushButton
+	statusLight         *walk.CustomWidget
+	lightRunning        bool
 
 	// Provider 页
 	providerTable *walk.TableView
@@ -157,7 +157,7 @@ func (ui *MainWindow) buildOverviewPage() error {
 	layout.SetSpacing(6)
 	page.SetLayout(layout)
 
-	// 服务信息行
+	// 服务信息行（顶部）
 	serviceRow, _ := walk.NewComposite(page)
 	serviceLayout := walk.NewHBoxLayout()
 	serviceLayout.SetMargins(walk.Margins{})
@@ -172,36 +172,6 @@ func (ui *MainWindow) buildOverviewPage() error {
 	copyButton.SetText("复制地址")
 	copyButton.Clicked().Attach(ui.copyAddress)
 	_, _ = walk.NewHSpacer(serviceRow)
-	stateText, _ := walk.NewLabel(serviceRow)
-	stateText.SetText("服务状态")
-	stateLabel, _ := walk.NewLabel(serviceRow)
-	stateLabel.SetText("")
-	ui.stateLabel = stateLabel
-	startButton, _ := walk.NewPushButton(serviceRow)
-	startButton.SetText("启动服务")
-	startButton.Clicked().Attach(ui.startService)
-	ui.startButton = startButton
-	stopButton, _ := walk.NewPushButton(serviceRow)
-	stopButton.SetText("停止服务")
-	stopButton.Clicked().Attach(ui.stopService)
-	ui.stopButton = stopButton
-
-	// 请求统计行
-	statsRow, _ := walk.NewComposite(page)
-	statsLayout := walk.NewHBoxLayout()
-	statsLayout.SetMargins(walk.Margins{})
-	statsLayout.SetSpacing(6)
-	statsRow.SetLayout(statsLayout)
-	statsLabel, _ := walk.NewLabel(statsRow)
-	statsLabel.SetText("")
-	ui.statsLabel = statsLabel
-	_, _ = walk.NewHSpacer(statsRow)
-	resetButton, _ := walk.NewPushButton(statsRow)
-	resetButton.SetText("重置统计")
-	resetButton.Clicked().Attach(func() {
-		ui.stats.Reset()
-		ui.refreshStats()
-	})
 
 	// 上下分割：上半供应商表格，下半模型表格
 	splitter, err := walk.NewVSplitter(page)
@@ -313,6 +283,48 @@ func (ui *MainWindow) buildOverviewPage() error {
 		ui.applyRoutes(routes)
 		routeTable.SetCurrentIndex(target)
 	})
+
+	// 底部状态行：重置统计在最前，右侧为服务状态红绿灯与启动/停止切换按钮
+	statsRow, _ := walk.NewComposite(page)
+	statsLayout := walk.NewHBoxLayout()
+	statsLayout.SetMargins(walk.Margins{})
+	statsLayout.SetSpacing(6)
+	statsRow.SetLayout(statsLayout)
+	resetButton, _ := walk.NewPushButton(statsRow)
+	resetButton.SetText("重置统计")
+	resetButton.Clicked().Attach(func() {
+		ui.stats.Reset()
+		ui.refreshStats()
+	})
+	statsLabel, _ := walk.NewLabel(statsRow)
+	statsLabel.SetText("")
+	ui.statsLabel = statsLabel
+	_, _ = walk.NewHSpacer(statsRow)
+	stateText, _ := walk.NewLabel(statsRow)
+	stateText.SetText("服务状态")
+	light, lightErr := walk.NewCustomWidget(statsRow, 0, func(canvas *walk.Canvas, bounds walk.Rectangle) error {
+		color := walk.RGB(225, 45, 45)
+		if ui.lightRunning {
+			color = walk.RGB(40, 190, 40)
+		}
+		brush, brushErr := walk.NewSolidColorBrush(color)
+		if brushErr != nil {
+			return brushErr
+		}
+		defer brush.Dispose()
+		return canvas.FillEllipse(brush, bounds)
+	})
+	if lightErr != nil {
+		return lightErr
+	}
+	light.SetMinMaxSize(walk.Size{Width: 14, Height: 14}, walk.Size{Width: 14, Height: 14})
+	ui.statusLight = light
+	toggleButton, _ := walk.NewPushButton(statsRow)
+	toggleButton.SetText("启动服务")
+	toggleButton.Clicked().Attach(ui.toggleService)
+	ui.serviceToggleButton = toggleButton
+
+	ui.refreshService()
 	return nil
 }
 
@@ -561,15 +573,34 @@ func (ui *MainWindow) refresh() {
 func (ui *MainWindow) refreshService() {
 	ui.apiLabel.SetText(ui.router.Address() + "/v1")
 	running := ui.router.Running()
-	if running {
-		ui.stateLabel.SetText("运行中")
-	} else {
-		ui.stateLabel.SetText("已停止")
+	if ui.lightRunning != running {
+		ui.lightRunning = running
+		if ui.statusLight != nil {
+			ui.statusLight.Invalidate()
+		}
 	}
-	ui.startButton.SetEnabled(!running)
-	ui.stopButton.SetEnabled(running)
-	ui.trayShow.SetEnabled(!running)
-	ui.trayStop.SetEnabled(running)
+	if ui.serviceToggleButton != nil {
+		if running {
+			ui.serviceToggleButton.SetText("停止服务")
+		} else {
+			ui.serviceToggleButton.SetText("启动服务")
+		}
+	}
+	if ui.trayShow != nil {
+		ui.trayShow.SetEnabled(!running)
+	}
+	if ui.trayStop != nil {
+		ui.trayStop.SetEnabled(running)
+	}
+}
+
+// toggleService 根据当前运行状态切换启动/停止服务。
+func (ui *MainWindow) toggleService() {
+	if ui.router.Running() {
+		ui.stopService()
+	} else {
+		ui.startService()
+	}
 }
 
 func (ui *MainWindow) refreshStats() {
@@ -865,7 +896,7 @@ func (ui *MainWindow) saveSettings() {
 }
 
 func (ui *MainWindow) startService() {
-	ui.startButton.SetEnabled(false)
+	ui.serviceToggleButton.SetEnabled(false)
 	go func() {
 		startErr := ui.router.Start()
 		ui.window.Synchronize(func() {
@@ -878,7 +909,7 @@ func (ui *MainWindow) startService() {
 }
 
 func (ui *MainWindow) stopService() {
-	ui.stopButton.SetEnabled(false)
+	ui.serviceToggleButton.SetEnabled(false)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		stopErr := ui.router.Stop(ctx)
@@ -896,9 +927,7 @@ func (ui *MainWindow) copyAddress() {
 	target := ui.router.Address() + "/v1"
 	if err := walk.Clipboard().SetText(target); err != nil {
 		walk.MsgBox(ui.window, "复制失败", err.Error(), walk.MsgBoxIconError)
-		return
 	}
-	ui.stateLabel.SetText("已复制：" + target)
 }
 
 func (ui *MainWindow) openLog() {
