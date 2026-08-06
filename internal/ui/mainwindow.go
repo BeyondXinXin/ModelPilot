@@ -160,6 +160,8 @@ func (ui *MainWindow) buildOverviewPage() error {
 
 	// 服务信息行（顶部）
 	serviceRow, _ := walk.NewComposite(page)
+	// 顶行固定内容高度，剩余空间全部给中间的 Splitter
+	layout.SetStretchFactor(serviceRow, 0)
 	serviceLayout := walk.NewHBoxLayout()
 	serviceLayout.SetMargins(walk.Margins{})
 	serviceLayout.SetSpacing(6)
@@ -287,6 +289,8 @@ func (ui *MainWindow) buildOverviewPage() error {
 
 	// 底部状态行：重置统计在最前，右侧为服务状态红绿灯与启动/停止切换按钮
 	statsRow, _ := walk.NewComposite(page)
+	// 底行固定内容高度，剩余空间全部给中间的 Splitter
+	layout.SetStretchFactor(statsRow, 0)
 	statsLayout := walk.NewHBoxLayout()
 	statsLayout.SetMargins(walk.Margins{})
 	statsLayout.SetSpacing(6)
@@ -591,6 +595,7 @@ func (ui *MainWindow) refreshService() {
 		}
 	}
 	if ui.serviceToggleButton != nil {
+		ui.serviceToggleButton.SetEnabled(true)
 		if running {
 			ui.serviceToggleButton.SetText("停止服务")
 		} else {
