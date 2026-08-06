@@ -21,20 +21,27 @@ providers:
     enabled: true
     healthMode: tcp
     models:
-      - gpt-4o
+      - name: gpt-4o
+        enabled: true
+      - name: gpt-4.1
+        enabled: false
   - name: gemini-proxy
     baseUrl: https://your-gemini-proxy.example.com/v1
     apiKey: sk-yyyyyyyyyyyyyyyy
     enabled: true
     healthMode: tcp
     models:
-      - gemini-2.5-pro
+      - name: gemini-2.5-pro
+        enabled: true
   - name: custom-relay
     baseUrl: https://your-relay.example.com/v1
     apiKey: sk-zzzzzzzzzzzzzzzz
     enabled: false
     healthMode: api
     models: []
+
+# 模型路由：由各 Provider 激活的模型自动生成（勾选 = 激活，自动出现在模型页），
+# 无需手动维护，可在模型页调整顺序。
 
 # 模型路由：客户端请求的模型名 → 上游 Provider（按列表顺序回退）
 modelRoutes:

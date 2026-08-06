@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/BeyondXinXin/modelpilot/internal/codex"
 	"github.com/BeyondXinXin/modelpilot/internal/config"
 	"github.com/BeyondXinXin/modelpilot/internal/health"
 	"github.com/BeyondXinXin/modelpilot/internal/portcheck"
@@ -82,6 +83,15 @@ func Main() {
 	if err := routerServer.Start(); err != nil {
 		logger.Printf("API 服务启动失败: %v", err)
 		walk.MsgBox(nil, "ModelPilot", "API 服务启动失败：\r\n"+err.Error(), walk.MsgBoxIconError)
+	}
+	// 同步 Codex 模型目录与当前激活模型一致
+	routes := config.DeriveRoutes(cfg.Providers, nil)
+	modelNames := make([]string, 0, len(routes))
+	for _, route := range routes {
+		modelNames = append(modelNames, route.Name)
+	}
+	if err := codex.SyncCatalog(modelNames); err != nil {
+		logger.Printf("同步 Codex 模型目录失败: %v", err)
 	}
 	monitorContext, stopMonitor := context.WithCancel(context.Background())
 	go monitor.Run(monitorContext)

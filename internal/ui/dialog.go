@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/BeyondXinXin/modelpilot/internal/config"
+	"github.com/BeyondXinXin/modelpilot/internal/provider"
 	"github.com/lxn/walk"
 )
 
@@ -38,13 +41,143 @@ func editProvider(owner walk.Form, initial config.Provider, existing []config.Pr
 	}
 	enabled := addCheckRow(form, 4, "启用", initial.EnabledValue())
 
+	// 模型列表：支持手动添加、自动获取，勾选控制激活状态，双击修改名称
+	entries := make([]config.ProviderModel, len(initial.Models))
+	copy(entries, initial.Models)
+
 	modelsLabel, _ := walk.NewLabel(form)
-	modelsLabel.SetText("支持模型列表（每行一个，仅供展示）")
+	modelsLabel.SetText("模型列表（勾选 = 激活，双击可修改名称）")
 	grid.SetRange(modelsLabel, walk.Rectangle{X: 0, Y: 5, Width: 2, Height: 1})
-	modelsEdit, _ := walk.NewTextEdit(form)
-	modelsEdit.SetText(strings.Join(initial.Models, "\r\n"))
-	modelsEdit.SetMinMaxSize(walk.Size{Width: 0, Height: 90}, walk.Size{})
-	grid.SetRange(modelsEdit, walk.Rectangle{X: 0, Y: 6, Width: 2, Height: 1})
+
+	toolbar, _ := walk.NewComposite(form)
+	toolbarLayout := walk.NewHBoxLayout()
+	toolbarLayout.SetMargins(walk.Margins{})
+	toolbarLayout.SetSpacing(4)
+	toolbar.SetLayout(toolbarLayout)
+	grid.SetRange(toolbar, walk.Rectangle{X: 0, Y: 6, Width: 2, Height: 1})
+	modelNameEdit, _ := walk.NewLineEdit(toolbar)
+	modelNameEdit.SetToolTipText("输入模型名称后点击添加")
+	addModelButton, _ := walk.NewPushButton(toolbar)
+	addModelButton.SetText("添加")
+	fetchButton, _ := walk.NewPushButton(toolbar)
+	fetchButton.SetText("自动获取")
+	fetchButton.SetToolTipText("从上游 /models 接口拉取模型列表")
+	removeModelButton, _ := walk.NewPushButton(toolbar)
+	removeModelButton.SetText("删除选中")
+
+	modelsTable, tableErr := walk.NewTableView(form)
+	if tableErr != nil {
+		return config.Provider{}, false
+	}
+	editModel := &providerModelEditModel{rows: entries}
+	if modelErr := modelsTable.SetModel(editModel); modelErr != nil {
+		return config.Provider{}, false
+	}
+	modelsTable.SetCheckBoxes(true)
+	nameColumn := walk.NewTableViewColumn()
+	nameColumn.SetTitle("模型名称")
+	nameColumn.SetWidth(220)
+	if err := modelsTable.Columns().Add(nameColumn); err != nil {
+		return config.Provider{}, false
+	}
+	enabledColumn := walk.NewTableViewColumn()
+	enabledColumn.SetTitle("激活")
+	enabledColumn.SetWidth(60)
+	if err := modelsTable.Columns().Add(enabledColumn); err != nil {
+		return config.Provider{}, false
+	}
+	grid.SetRange(modelsTable, walk.Rectangle{X: 0, Y: 7, Width: 2, Height: 4})
+
+	refreshModels := func() {
+		editModel.setRows(entries)
+	}
+	addModelButton.Clicked().Attach(func() {
+		name := strings.TrimSpace(modelNameEdit.Text())
+		if name == "" {
+			walk.MsgBox(dialog, "无法添加", "请输入模型名称。", walk.MsgBoxIconWarning)
+			return
+		}
+		for _, entry := range entries {
+			if entry.Name == name {
+				walk.MsgBox(dialog, "无法添加", "模型已存在。", walk.MsgBoxIconWarning)
+				return
+			}
+		}
+		entries = append(entries, config.ProviderModel{Name: name, Enabled: boolValue(true)})
+		modelNameEdit.SetText("")
+		refreshModels()
+	})
+	fetchButton.Clicked().Attach(func() {
+		baseURL := strings.TrimSpace(urlEdit.Text())
+		apiKey := strings.TrimSpace(keyEdit.Text())
+		if baseURL == "" {
+			walk.MsgBox(dialog, "无法获取", "请先填写 Base URL。", walk.MsgBoxIconWarning)
+			return
+		}
+		fetchButton.SetEnabled(false)
+		go func() {
+			client := provider.New(15 * time.Second)
+			models, fetchErr := client.ListModels(context.Background(), config.Provider{BaseURL: baseURL, APIKey: apiKey})
+			if !dialog.Visible() {
+				return
+			}
+			dialog.Synchronize(func() {
+				fetchButton.SetEnabled(true)
+				if fetchErr != nil {
+					walk.MsgBox(dialog, "获取失败", fetchErr.Error(), walk.MsgBoxIconError)
+					return
+				}
+				added := 0
+				for _, name := range models {
+					duplicate := false
+					for _, entry := range entries {
+						if entry.Name == name {
+							duplicate = true
+							break
+						}
+					}
+					if duplicate {
+						continue
+					}
+					entries = append(entries, config.ProviderModel{Name: name, Enabled: boolValue(true)})
+					added++
+				}
+				refreshModels()
+				if added == 0 {
+					walk.MsgBox(dialog, "获取完成", "模型列表已是最新。", walk.MsgBoxIconInformation)
+				} else {
+					walk.MsgBox(dialog, "获取完成", fmt.Sprintf("新增 %d 个模型。", added), walk.MsgBoxIconInformation)
+				}
+			})
+		}()
+	})
+	removeModelButton.Clicked().Attach(func() {
+		index := modelsTable.CurrentIndex()
+		if index < 0 || index >= len(entries) {
+			walk.MsgBox(dialog, "无法删除", "请先选中要删除的模型。", walk.MsgBoxIconWarning)
+			return
+		}
+		entries = append(entries[:index], entries[index+1:]...)
+		refreshModels()
+	})
+	modelsTable.ItemActivated().Attach(func() {
+		index := modelsTable.CurrentIndex()
+		if index < 0 || index >= len(entries) {
+			return
+		}
+		names := make([]string, 0, len(entries)-1)
+		for i, entry := range entries {
+			if i != index {
+				names = append(names, entry.Name)
+			}
+		}
+		name, ok := editModelName(dialog, entries[index].Name, names)
+		if !ok {
+			return
+		}
+		entries[index].Name = name
+		refreshModels()
+	})
 
 	buttons, _ := walk.NewComposite(dialog)
 	buttonLayout := walk.NewHBoxLayout()
@@ -70,10 +203,8 @@ func editProvider(owner walk.Form, initial config.Provider, existing []config.Pr
 		if healthCombo.CurrentIndex() == 1 {
 			result.HealthMode = config.HealthModeAPI
 		}
-		for _, line := range strings.Split(modelsEdit.Text(), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				result.Models = append(result.Models, line)
-			}
+		for _, model := range entries {
+			result.Models = append(result.Models, model)
 		}
 		if validateErr := config.ValidateProvider(result); validateErr != nil {
 			walk.MsgBox(dialog, "配置错误", validateErr.Error(), walk.MsgBoxIconError)
@@ -88,26 +219,26 @@ func editProvider(owner walk.Form, initial config.Provider, existing []config.Pr
 		dialog.Accept()
 	})
 
-	dialog.SetMinMaxSize(walk.Size{Width: 440, Height: 420}, walk.Size{})
-	dialog.SetSize(walk.Size{Width: 440, Height: 420})
+	dialog.SetMinMaxSize(walk.Size{Width: 460, Height: 560}, walk.Size{})
+	dialog.SetSize(walk.Size{Width: 460, Height: 560})
 	if dialog.Run() != int(walk.DlgCmdOK) {
 		return config.Provider{}, false
 	}
 	return result, true
 }
 
-type routeEntry struct {
-	providerIndex int
-	model         string
+func boolValue(value bool) *bool {
+	return &value
 }
 
-func editRoute(owner walk.Form, initial config.ModelRoute, providers []config.Provider) (config.ModelRoute, bool) {
+// editModelName 弹窗修改模型名称，existing 为不可重复的模型名列表（不含当前值）。
+func editModelName(owner walk.Form, current string, existing []string) (string, bool) {
 	dialog, err := walk.NewDialog(owner)
 	if err != nil {
-		return config.ModelRoute{}, false
+		return "", false
 	}
 	defer dialog.Dispose()
-	dialog.SetTitle("模型路由配置")
+	dialog.SetTitle("修改模型名称")
 	layout := walk.NewVBoxLayout()
 	layout.SetMargins(walk.Margins{HNear: 14, VNear: 14, HFar: 14, VFar: 14})
 	layout.SetSpacing(10)
@@ -120,54 +251,7 @@ func editRoute(owner walk.Form, initial config.ModelRoute, providers []config.Pr
 	grid.SetColumnStretchFactor(1, 1)
 	form.SetLayout(grid)
 
-	nameEdit := addLineRow(form, 0, "模型名称", initial.Name)
-	fallback := addCheckRow(form, 1, "启用故障回退（按顺序尝试下一个 Provider）", initial.FallbackEnabled())
-
-	providerNames := make([]string, 0, len(providers))
-	for _, provider := range providers {
-		providerNames = append(providerNames, provider.Name)
-	}
-
-	entries := make([]routeEntry, 0, len(initial.Providers))
-	for _, entry := range initial.Providers {
-		index := indexOf(providerNames, entry.Provider)
-		if index < 0 {
-			index = 0
-		}
-		entries = append(entries, routeEntry{providerIndex: index, model: entry.Model})
-	}
-	if len(entries) == 0 {
-		entries = append(entries, routeEntry{})
-	}
-
-	rowsComposite, _ := walk.NewComposite(form)
-	rowsLayout := walk.NewVBoxLayout()
-	rowsLayout.SetMargins(walk.Margins{})
-	rowsLayout.SetSpacing(4)
-	rowsComposite.SetLayout(rowsLayout)
-	grid.SetRange(rowsComposite, walk.Rectangle{X: 0, Y: 2, Width: 2, Height: 5})
-
-	var rebuild func()
-	rebuild = func() {
-		for index := rowsComposite.Children().Len() - 1; index >= 0; index-- {
-			rowsComposite.Children().At(index).Dispose()
-		}
-		for index := range entries {
-			addRouteRow(rowsComposite, providerNames, index, entries, rebuild)
-		}
-	}
-
-	addButton, _ := walk.NewPushButton(form)
-	addButton.SetText("添加 Provider")
-	addButton.Clicked().Attach(func() {
-		if len(providers) == 0 {
-			walk.MsgBox(dialog, "无法添加", "请先在 Provider 页面添加 Provider。", walk.MsgBoxIconWarning)
-			return
-		}
-		entries = append(entries, routeEntry{})
-		rebuild()
-	})
-	grid.SetRange(addButton, walk.Rectangle{X: 0, Y: 7, Width: 2, Height: 1})
+	nameEdit := addLineRow(form, 0, "模型名称", current)
 
 	buttons, _ := walk.NewComposite(dialog)
 	buttonLayout := walk.NewHBoxLayout()
@@ -181,107 +265,32 @@ func editRoute(owner walk.Form, initial config.ModelRoute, providers []config.Pr
 	cancelButton.SetText("取消")
 	cancelButton.Clicked().Attach(dialog.Cancel)
 
-	result := initial
+	result := current
 	saveButton.Clicked().Attach(func() {
-		result = config.ModelRoute{
-			Name:     strings.TrimSpace(nameEdit.Text()),
-			Fallback: boolValue(fallback.Checked()),
-		}
-		seen := make(map[string]struct{}, len(entries))
-		for _, entry := range entries {
-			providerName := providerNames[entry.providerIndex]
-			if _, exists := seen[providerName]; exists {
-				walk.MsgBox(dialog, "配置错误", fmt.Sprintf("Provider %s 重复出现。", providerName), walk.MsgBoxIconError)
-				return
-			}
-			seen[providerName] = struct{}{}
-			result.Providers = append(result.Providers, config.RouteProvider{
-				Provider: providerName,
-				Model:    strings.TrimSpace(entry.model),
-			})
-		}
-		if validateErr := config.ValidateRoute(result); validateErr != nil {
-			walk.MsgBox(dialog, "配置错误", validateErr.Error(), walk.MsgBoxIconError)
+		name := strings.TrimSpace(nameEdit.Text())
+		if name == "" {
+			walk.MsgBox(dialog, "配置错误", "模型名称不能为空。", walk.MsgBoxIconError)
 			return
 		}
+		for _, entry := range existing {
+			if entry == name {
+				walk.MsgBox(dialog, "配置错误", "模型名称已存在。", walk.MsgBoxIconError)
+				return
+			}
+		}
+		result = name
 		dialog.Accept()
 	})
 
-	rebuild()
-	dialog.SetMinMaxSize(walk.Size{Width: 520, Height: 430}, walk.Size{})
-	dialog.SetSize(walk.Size{Width: 520, Height: 430})
+	dialog.SetMinMaxSize(walk.Size{Width: 320, Height: 140}, walk.Size{})
+	dialog.SetSize(walk.Size{Width: 320, Height: 140})
 	if dialog.Run() != int(walk.DlgCmdOK) {
-		return config.ModelRoute{}, false
+		return "", false
 	}
 	return result, true
 }
 
-func addRouteRow(container *walk.Composite, providerNames []string, index int, entries []routeEntry, rebuild func()) {
-	row, _ := walk.NewComposite(container)
-	rowLayout := walk.NewHBoxLayout()
-	rowLayout.SetMargins(walk.Margins{})
-	rowLayout.SetSpacing(4)
-	row.SetLayout(rowLayout)
-
-	combo, _ := walk.NewComboBox(row)
-	_ = combo.SetModel(providerNames)
-	if entries[index].providerIndex >= 0 && entries[index].providerIndex < len(providerNames) {
-		combo.SetCurrentIndex(entries[index].providerIndex)
-	}
-	combo.SetMinMaxSize(walk.Size{Width: 140, Height: 0}, walk.Size{Width: 140, Height: 0})
-	combo.CurrentIndexChanged().Attach(func() {
-		entries[index].providerIndex = combo.CurrentIndex()
-	})
-
-	modelEdit, _ := walk.NewLineEdit(row)
-	modelEdit.SetText(entries[index].model)
-	modelEdit.SetToolTipText("上游模型名称，留空则与客户端模型名一致")
-	modelEdit.TextChanged().Attach(func() {
-		entries[index].model = modelEdit.Text()
-	})
-
-	upButton, _ := walk.NewPushButton(row)
-	upButton.SetText("上移")
-	upButton.Clicked().Attach(func() {
-		if index > 0 {
-			entries[index-1], entries[index] = entries[index], entries[index-1]
-			rebuild()
-		}
-	})
-	downButton, _ := walk.NewPushButton(row)
-	downButton.SetText("下移")
-	downButton.Clicked().Attach(func() {
-		if index < len(entries)-1 {
-			entries[index+1], entries[index] = entries[index], entries[index+1]
-			rebuild()
-		}
-	})
-	removeButton, _ := walk.NewPushButton(row)
-	removeButton.SetText("移除")
-	removeButton.Clicked().Attach(func() {
-		if len(entries) == 1 {
-			walk.MsgBox(nil, "无法移除", "至少需要一个 Provider。", walk.MsgBoxIconWarning)
-			return
-		}
-		entries = append(entries[:index], entries[index+1:]...)
-		rebuild()
-	})
-}
-
-func indexOf(values []string, target string) int {
-	for index, value := range values {
-		if value == target {
-			return index
-		}
-	}
-	return -1
-}
-
-func boolValue(value bool) *bool {
-	return &value
-}
-
-func addLineRow(parent *walk.Composite, row int, labelText, value string) *walk.LineEdit {
+func addLineRow(parent walk.Container, row int, labelText, value string) *walk.LineEdit {
 	grid := parent.Layout().(*walk.GridLayout)
 	label, _ := walk.NewLabel(parent)
 	label.SetText(labelText)
@@ -292,7 +301,7 @@ func addLineRow(parent *walk.Composite, row int, labelText, value string) *walk.
 	return edit
 }
 
-func addComboRow(parent *walk.Composite, row int, labelText string, values []string) *walk.ComboBox {
+func addComboRow(parent walk.Container, row int, labelText string, values []string) *walk.ComboBox {
 	grid := parent.Layout().(*walk.GridLayout)
 	label, _ := walk.NewLabel(parent)
 	label.SetText(labelText)
@@ -303,7 +312,7 @@ func addComboRow(parent *walk.Composite, row int, labelText string, values []str
 	return combo
 }
 
-func addCheckRow(parent *walk.Composite, row int, text string, checked bool) *walk.CheckBox {
+func addCheckRow(parent walk.Container, row int, text string, checked bool) *walk.CheckBox {
 	grid := parent.Layout().(*walk.GridLayout)
 	check, _ := walk.NewCheckBox(parent)
 	check.SetText(text)

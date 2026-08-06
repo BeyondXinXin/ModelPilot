@@ -13,6 +13,7 @@ import (
 type providerRow struct {
 	provider config.Provider
 	health   health.Info
+	stats    stats.ProviderRow
 }
 
 type providerTableModel struct {
@@ -48,6 +49,14 @@ func (m *providerTableModel) Value(row, column int) any {
 			return "是"
 		}
 		return "否"
+	case 6:
+		return item.stats.Requests
+	case 7:
+		return item.stats.Successes
+	case 8:
+		return item.stats.Failures
+	case 9:
+		return fmt.Sprintf("%d ms", item.stats.AverageLatency.Milliseconds())
 	default:
 		return ""
 	}
@@ -118,37 +127,38 @@ func routeDisplay(route config.ModelRoute) string {
 	return strings.Join(parts, " → ")
 }
 
-type providerStatModel struct {
+// providerModelEditModel 是 Provider 编辑对话框中的模型列表模型（含激活 checkbox）。
+type providerModelEditModel struct {
 	walk.TableModelBase
-	rows []stats.ProviderRow
+	rows []config.ProviderModel
 }
 
-func (m *providerStatModel) RowCount() int {
+func (m *providerModelEditModel) RowCount() int {
 	return len(m.rows)
 }
 
-func (m *providerStatModel) Value(row, column int) any {
+func (m *providerModelEditModel) Value(row, column int) any {
 	if row < 0 || row >= len(m.rows) {
 		return ""
 	}
-	item := m.rows[row]
-	switch column {
-	case 0:
-		return item.Name
-	case 1:
-		return item.Requests
-	case 2:
-		return item.Successes
-	case 3:
-		return item.Failures
-	case 4:
-		return fmt.Sprintf("%d ms", item.AverageLatency.Milliseconds())
-	default:
-		return ""
-	}
+	return m.rows[row].Name
 }
 
-func (m *providerStatModel) setRows(rows []stats.ProviderRow) {
+func (m *providerModelEditModel) Checked(row int) bool {
+	if row < 0 || row >= len(m.rows) {
+		return false
+	}
+	return m.rows[row].EnabledValue()
+}
+
+func (m *providerModelEditModel) SetChecked(row int, checked bool) error {
+	if row >= 0 && row < len(m.rows) {
+		m.rows[row].Enabled = boolValue(checked)
+	}
+	return nil
+}
+
+func (m *providerModelEditModel) setRows(rows []config.ProviderModel) {
 	m.rows = rows
 	m.PublishRowsReset()
 }

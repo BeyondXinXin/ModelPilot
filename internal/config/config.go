@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,16 +39,43 @@ type HealthConfig struct {
 }
 
 type Provider struct {
-	Name       string   `yaml:"name"`
-	BaseURL    string   `yaml:"baseUrl"`
-	APIKey     string   `yaml:"apiKey"`
-	Enabled    *bool    `yaml:"enabled"`
-	HealthMode string   `yaml:"healthMode"`
-	Models     []string `yaml:"models"`
+	Name       string          `yaml:"name"`
+	BaseURL    string          `yaml:"baseUrl"`
+	APIKey     string          `yaml:"apiKey"`
+	Enabled    *bool           `yaml:"enabled"`
+	HealthMode string          `yaml:"healthMode"`
+	Models     []ProviderModel `yaml:"models"`
 }
 
 func (p Provider) EnabledValue() bool {
 	return p.Enabled == nil || *p.Enabled
+}
+
+// ProviderModel 是 Provider 支持的单个模型及其激活状态。
+// 旧版配置中 models 是纯名称列表（标量），此结构兼容两种写法。
+type ProviderModel struct {
+	Name    string `yaml:"name"`
+	Enabled *bool  `yaml:"enabled"`
+}
+
+func (m ProviderModel) EnabledValue() bool {
+	return m.Enabled == nil || *m.Enabled
+}
+
+// UnmarshalYAML 兼容旧格式：models 列表项可以是纯字符串（如 gpt-4o）。
+func (m *ProviderModel) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		m.Name = node.Value
+		m.Enabled = nil
+		return nil
+	}
+	type raw ProviderModel
+	var value raw
+	if err := node.Decode(&value); err != nil {
+		return err
+	}
+	*m = ProviderModel(value)
+	return nil
 }
 
 type RouteProvider struct {
@@ -241,12 +269,18 @@ func normalizeProvider(provider Provider) Provider {
 	if provider.HealthMode == "" {
 		provider.HealthMode = HealthModeTCP
 	}
-	models := make([]string, 0, len(provider.Models))
+	models := make([]ProviderModel, 0, len(provider.Models))
+	seen := make(map[string]struct{}, len(provider.Models))
 	for _, model := range provider.Models {
-		model = strings.TrimSpace(model)
-		if model != "" {
-			models = append(models, model)
+		name := strings.TrimSpace(model.Name)
+		if name == "" {
+			continue
 		}
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		seen[name] = struct{}{}
+		models = append(models, ProviderModel{Name: name, Enabled: model.Enabled})
 	}
 	provider.Models = models
 	return provider
@@ -320,4 +354,82 @@ func ValidateRoute(route ModelRoute) error {
 		return errors.New("至少需要一个 Provider")
 	}
 	return nil
+}
+
+// DeriveRoutes 根据 Provider 的激活模型自动生成模型路由。
+// 每个激活模型生成一条路由，providers 为所有提供该模型且启用的 Provider（按传入顺序），启用故障回退。
+// 已有路由中仍然存在的模型保持其相对顺序，新模型按出现顺序追加到末尾。
+func DeriveRoutes(providers []Provider, previous []ModelRoute) []ModelRoute {
+	type modelEntry struct {
+		name      string
+		providers []string
+		order     int
+	}
+	byModel := make(map[string]*modelEntry)
+	nextOrder := 0
+	for _, provider := range providers {
+		if !provider.EnabledValue() {
+			continue
+		}
+		for _, model := range provider.Models {
+			if !model.EnabledValue() {
+				continue
+			}
+			entry, exists := byModel[model.Name]
+			if !exists {
+				entry = &modelEntry{name: model.Name, order: nextOrder}
+				nextOrder++
+				byModel[model.Name] = entry
+			}
+			if !containsString(entry.providers, provider.Name) {
+				entry.providers = append(entry.providers, provider.Name)
+			}
+		}
+	}
+
+	routes := make([]ModelRoute, 0, len(byModel))
+	added := make(map[string]struct{}, len(byModel))
+	build := func(entry *modelEntry) {
+		routeProviders := make([]RouteProvider, 0, len(entry.providers))
+		for _, name := range entry.providers {
+			routeProviders = append(routeProviders, RouteProvider{Provider: name})
+		}
+		routes = append(routes, ModelRoute{Name: entry.name, Fallback: boolPtr(true), Providers: routeProviders})
+	}
+	for _, route := range previous {
+		entry, exists := byModel[route.Name]
+		if !exists {
+			continue
+		}
+		if _, done := added[route.Name]; done {
+			continue
+		}
+		added[route.Name] = struct{}{}
+		build(entry)
+	}
+	remaining := make([]*modelEntry, 0, len(byModel))
+	for name, entry := range byModel {
+		if _, done := added[name]; done {
+			continue
+		}
+		remaining = append(remaining, entry)
+	}
+	sort.Slice(remaining, func(i, j int) bool { return remaining[i].order < remaining[j].order })
+	for _, entry := range remaining {
+		build(entry)
+	}
+	return routes
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func boolPtr(value bool) *bool {
+	return &value
 }

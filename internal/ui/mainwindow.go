@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BeyondXinXin/modelpilot/internal/codex"
 	"github.com/BeyondXinXin/modelpilot/internal/config"
 	"github.com/BeyondXinXin/modelpilot/internal/health"
 	"github.com/BeyondXinXin/modelpilot/internal/router"
@@ -37,8 +38,6 @@ type MainWindow struct {
 	startButton *walk.PushButton
 	stopButton  *walk.PushButton
 	statsLabel  *walk.Label
-	statsTable  *walk.TableView
-	statsModel  *providerStatModel
 
 	// Provider 页
 	providerTable *walk.TableView
@@ -47,6 +46,14 @@ type MainWindow struct {
 	// 模型页
 	routeTable *walk.TableView
 	routeModel *routeTableModel
+
+	// Codex 页
+	codexOfficialRadio   *walk.RadioButton
+	codexModelPilotRadio *walk.RadioButton
+	codexApplyButton     *walk.PushButton
+	codexLogEdit         *walk.TextEdit
+	codexPathEdit        *walk.LineEdit
+	codexDetectButton    *walk.PushButton
 
 	// 设置页
 	portEdit        *walk.LineEdit
@@ -96,13 +103,7 @@ func (ui *MainWindow) build() error {
 		return err
 	}
 	ui.tabs = tabs
-	if err := ui.buildStatusPage(); err != nil {
-		return err
-	}
-	if err := ui.buildProviderPage(); err != nil {
-		return err
-	}
-	if err := ui.buildRoutePage(); err != nil {
+	if err := ui.buildOverviewPage(); err != nil {
 		return err
 	}
 	if err := ui.buildSettingsPage(); err != nil {
@@ -143,190 +144,144 @@ func (ui *MainWindow) build() error {
 	return nil
 }
 
-func (ui *MainWindow) buildStatusPage() error {
+// buildOverviewPage 构建总览页：服务信息、请求统计、Provider 与模型表格。
+func (ui *MainWindow) buildOverviewPage() error {
 	page, err := walk.NewTabPage()
 	if err != nil {
 		return err
 	}
-	page.SetTitle("状态")
+	page.SetTitle("总览")
 	ui.tabs.Pages().Add(page)
 	layout := walk.NewVBoxLayout()
 	layout.SetMargins(walk.Margins{HNear: 10, VNear: 10, HFar: 10, VFar: 10})
-	layout.SetSpacing(8)
+	layout.SetSpacing(6)
 	page.SetLayout(layout)
 
-	serviceGroup, _ := walk.NewGroupBox(page)
-	serviceGroup.SetTitle("服务信息")
-	serviceLayout := walk.NewGridLayout()
-	serviceLayout.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
-	serviceLayout.SetSpacing(8)
-	serviceLayout.SetColumnStretchFactor(1, 1)
-	serviceGroup.SetLayout(serviceLayout)
-
-	addressLabel, _ := walk.NewLabel(serviceGroup)
-	addressLabel.SetText("API 地址")
-	serviceLayout.SetRange(addressLabel, walk.Rectangle{X: 0, Y: 0, Width: 1, Height: 1})
-	apiLabel, _ := walk.NewLabel(serviceGroup)
+	// 服务信息行
+	serviceRow, _ := walk.NewComposite(page)
+	serviceLayout := walk.NewHBoxLayout()
+	serviceLayout.SetMargins(walk.Margins{})
+	serviceLayout.SetSpacing(6)
+	serviceRow.SetLayout(serviceLayout)
+	addressText, _ := walk.NewLabel(serviceRow)
+	addressText.SetText("API 地址")
+	apiLabel, _ := walk.NewLabel(serviceRow)
 	apiLabel.SetText("")
-	serviceLayout.SetRange(apiLabel, walk.Rectangle{X: 1, Y: 0, Width: 1, Height: 1})
 	ui.apiLabel = apiLabel
-	copyButton, _ := walk.NewPushButton(serviceGroup)
+	copyButton, _ := walk.NewPushButton(serviceRow)
 	copyButton.SetText("复制地址")
 	copyButton.Clicked().Attach(ui.copyAddress)
-	serviceLayout.SetRange(copyButton, walk.Rectangle{X: 2, Y: 0, Width: 1, Height: 1})
-
-	stateText, _ := walk.NewLabel(serviceGroup)
+	_, _ = walk.NewHSpacer(serviceRow)
+	stateText, _ := walk.NewLabel(serviceRow)
 	stateText.SetText("服务状态")
-	serviceLayout.SetRange(stateText, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
-	stateLabel, _ := walk.NewLabel(serviceGroup)
+	stateLabel, _ := walk.NewLabel(serviceRow)
 	stateLabel.SetText("")
-	serviceLayout.SetRange(stateLabel, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
 	ui.stateLabel = stateLabel
-	startButton, _ := walk.NewPushButton(serviceGroup)
+	startButton, _ := walk.NewPushButton(serviceRow)
 	startButton.SetText("启动服务")
 	startButton.Clicked().Attach(ui.startService)
-	serviceLayout.SetRange(startButton, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
 	ui.startButton = startButton
-	stopButton, _ := walk.NewPushButton(serviceGroup)
+	stopButton, _ := walk.NewPushButton(serviceRow)
 	stopButton.SetText("停止服务")
 	stopButton.Clicked().Attach(ui.stopService)
-	serviceLayout.SetRange(stopButton, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
 	ui.stopButton = stopButton
 
-	statsGroup, _ := walk.NewGroupBox(page)
-	statsGroup.SetTitle("请求统计")
-	statsLayout := walk.NewVBoxLayout()
-	statsLayout.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
-	statsLayout.SetSpacing(8)
-	statsGroup.SetLayout(statsLayout)
-
-	statsBar, _ := walk.NewComposite(statsGroup)
-	barLayout := walk.NewHBoxLayout()
-	barLayout.SetMargins(walk.Margins{})
-	barLayout.SetSpacing(8)
-	statsBar.SetLayout(barLayout)
-	statsLabel, _ := walk.NewLabel(statsBar)
+	// 请求统计行
+	statsRow, _ := walk.NewComposite(page)
+	statsLayout := walk.NewHBoxLayout()
+	statsLayout.SetMargins(walk.Margins{})
+	statsLayout.SetSpacing(6)
+	statsRow.SetLayout(statsLayout)
+	statsLabel, _ := walk.NewLabel(statsRow)
 	statsLabel.SetText("")
 	ui.statsLabel = statsLabel
-	_, _ = walk.NewHSpacer(statsBar)
-	resetButton, _ := walk.NewPushButton(statsBar)
+	_, _ = walk.NewHSpacer(statsRow)
+	resetButton, _ := walk.NewPushButton(statsRow)
 	resetButton.SetText("重置统计")
 	resetButton.Clicked().Attach(func() {
 		ui.stats.Reset()
 		ui.refreshStats()
 	})
 
-	table, err := walk.NewTableView(statsGroup)
+	// 上下分割：上半 Provider 表格，下半模型表格
+	splitter, err := walk.NewVSplitter(page)
 	if err != nil {
 		return err
 	}
-	ui.statsTable = table
-	ui.statsModel = &providerStatModel{}
-	table.SetModel(ui.statsModel)
-	for _, column := range []struct {
-		title string
-		width int
-	}{{"Provider", 160}, {"请求", 90}, {"成功", 90}, {"失败", 90}, {"平均响应", 110}} {
-		viewColumn := walk.NewTableViewColumn()
-		viewColumn.SetTitle(column.title)
-		viewColumn.SetWidth(column.width)
-		if err := table.Columns().Add(viewColumn); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
-func (ui *MainWindow) buildProviderPage() error {
-	page, err := walk.NewTabPage()
+	providerPane, _ := walk.NewComposite(splitter)
+	providerLayout := walk.NewVBoxLayout()
+	providerLayout.SetMargins(walk.Margins{})
+	providerLayout.SetSpacing(6)
+	providerPane.SetLayout(providerLayout)
+	providerToolbar, _ := walk.NewComposite(providerPane)
+	providerToolbarLayout := walk.NewHBoxLayout()
+	providerToolbarLayout.SetMargins(walk.Margins{})
+	providerToolbarLayout.SetSpacing(6)
+	providerToolbar.SetLayout(providerToolbarLayout)
+	ui.addButton(providerToolbar, "添加", ui.addProvider)
+	ui.addButton(providerToolbar, "编辑", ui.editSelectedProvider)
+	ui.addButton(providerToolbar, "删除", ui.deleteSelectedProvider)
+	_, _ = walk.NewHSpacer(providerToolbar)
+	providerTitle, _ := walk.NewLabel(providerToolbar)
+	providerTitle.SetText("Provider")
+	providerTable, err := walk.NewTableView(providerPane)
 	if err != nil {
 		return err
 	}
-	page.SetTitle("Provider")
-	ui.tabs.Pages().Add(page)
-	layout := walk.NewVBoxLayout()
-	layout.SetMargins(walk.Margins{HNear: 10, VNear: 10, HFar: 10, VFar: 10})
-	layout.SetSpacing(8)
-	page.SetLayout(layout)
-
-	toolbar, _ := walk.NewComposite(page)
-	toolbarLayout := walk.NewHBoxLayout()
-	toolbarLayout.SetMargins(walk.Margins{})
-	toolbarLayout.SetSpacing(6)
-	toolbar.SetLayout(toolbarLayout)
-	ui.addButton(toolbar, "添加", ui.addProvider)
-	ui.addButton(toolbar, "编辑", ui.editSelectedProvider)
-	ui.addButton(toolbar, "删除", ui.deleteSelectedProvider)
-	_, _ = walk.NewHSpacer(toolbar)
-
-	table, err := walk.NewTableView(page)
-	if err != nil {
-		return err
-	}
-	ui.providerTable = table
+	ui.providerTable = providerTable
 	ui.providerModel = &providerTableModel{}
-	table.SetModel(ui.providerModel)
+	providerTable.SetModel(ui.providerModel)
 	for _, column := range []struct {
 		title string
 		width int
-	}{{"名称", 130}, {"Base URL", 300}, {"API Key", 160}, {"状态", 70}, {"延迟", 90}, {"启用", 60}} {
+	}{{"名称", 110}, {"Base URL", 230}, {"API Key", 100}, {"状态", 60}, {"延迟", 70}, {"启用", 50}, {"请求", 60}, {"成功", 60}, {"失败", 60}, {"平均响应", 80}} {
 		viewColumn := walk.NewTableViewColumn()
 		viewColumn.SetTitle(column.title)
 		viewColumn.SetWidth(column.width)
-		if err := table.Columns().Add(viewColumn); err != nil {
+		if err := providerTable.Columns().Add(viewColumn); err != nil {
 			return err
 		}
 	}
-	table.ItemActivated().Attach(ui.editSelectedProvider)
-	return nil
-}
+	providerTable.ItemActivated().Attach(ui.editSelectedProvider)
 
-func (ui *MainWindow) buildRoutePage() error {
-	page, err := walk.NewTabPage()
+	routePane, _ := walk.NewComposite(splitter)
+	routeLayout := walk.NewVBoxLayout()
+	routeLayout.SetMargins(walk.Margins{})
+	routeLayout.SetSpacing(6)
+	routePane.SetLayout(routeLayout)
+	routeToolbar, _ := walk.NewComposite(routePane)
+	routeToolbarLayout := walk.NewHBoxLayout()
+	routeToolbarLayout.SetMargins(walk.Margins{})
+	routeToolbarLayout.SetSpacing(6)
+	routeToolbar.SetLayout(routeToolbarLayout)
+	ui.addButton(routeToolbar, "上移", func() { ui.moveSelectedRoute(-1) })
+	ui.addButton(routeToolbar, "下移", func() { ui.moveSelectedRoute(1) })
+	_, _ = walk.NewHSpacer(routeToolbar)
+	routeTitle, _ := walk.NewLabel(routeToolbar)
+	routeTitle.SetText("模型（由 Provider 激活的模型自动生成）")
+	routeTable, err := walk.NewTableView(routePane)
 	if err != nil {
 		return err
 	}
-	page.SetTitle("模型")
-	ui.tabs.Pages().Add(page)
-	layout := walk.NewVBoxLayout()
-	layout.SetMargins(walk.Margins{HNear: 10, VNear: 10, HFar: 10, VFar: 10})
-	layout.SetSpacing(8)
-	page.SetLayout(layout)
-
-	toolbar, _ := walk.NewComposite(page)
-	toolbarLayout := walk.NewHBoxLayout()
-	toolbarLayout.SetMargins(walk.Margins{})
-	toolbarLayout.SetSpacing(6)
-	toolbar.SetLayout(toolbarLayout)
-	ui.addButton(toolbar, "添加", ui.addRoute)
-	ui.addButton(toolbar, "编辑", ui.editSelectedRoute)
-	ui.addButton(toolbar, "删除", ui.deleteSelectedRoute)
-	_, _ = walk.NewHSpacer(toolbar)
-	note, _ := walk.NewLabel(toolbar)
-	note.SetText("客户端请求的模型名 → 上游 Provider（按顺序回退）")
-
-	table, err := walk.NewTableView(page)
-	if err != nil {
-		return err
-	}
-	ui.routeTable = table
+	ui.routeTable = routeTable
 	ui.routeModel = &routeTableModel{}
-	table.SetModel(ui.routeModel)
+	routeTable.SetModel(ui.routeModel)
 	for _, column := range []struct {
 		title string
 		width int
-	}{{"模型名称", 160}, {"路由 Provider", 520}, {"回退", 70}} {
+	}{{"模型名称", 160}, {"路由 Provider", 460}, {"回退", 70}} {
 		viewColumn := walk.NewTableViewColumn()
 		viewColumn.SetTitle(column.title)
 		viewColumn.SetWidth(column.width)
-		if err := table.Columns().Add(viewColumn); err != nil {
+		if err := routeTable.Columns().Add(viewColumn); err != nil {
 			return err
 		}
 	}
-	table.ItemActivated().Attach(ui.editSelectedRoute)
 	return nil
 }
 
+// buildSettingsPage 构建设置页：基本设置与 Codex 管理。
 func (ui *MainWindow) buildSettingsPage() error {
 	page, err := walk.NewTabPage()
 	if err != nil {
@@ -339,41 +294,68 @@ func (ui *MainWindow) buildSettingsPage() error {
 	layout.SetSpacing(8)
 	page.SetLayout(layout)
 
-	form, _ := walk.NewComposite(page)
+	// 基本设置
+	basicGroup, _ := walk.NewGroupBox(page)
+	basicGroup.SetTitle("基本设置")
 	grid := walk.NewGridLayout()
-	grid.SetMargins(walk.Margins{})
+	grid.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
 	grid.SetSpacing(8)
 	grid.SetColumnStretchFactor(1, 1)
-	form.SetLayout(grid)
+	grid.SetColumnStretchFactor(3, 1)
+	grid.SetColumnStretchFactor(5, 1)
+	basicGroup.SetLayout(grid)
 
-	ui.portEdit = addLineRow(form, 0, "服务端口", strconv.Itoa(ui.config.Service.Port))
+	portLabel, _ := walk.NewLabel(basicGroup)
+	portLabel.SetText("服务端口")
+	grid.SetRange(portLabel, walk.Rectangle{X: 0, Y: 0, Width: 1, Height: 1})
+	ui.portEdit, _ = walk.NewLineEdit(basicGroup)
+	ui.portEdit.SetText(strconv.Itoa(ui.config.Service.Port))
+	grid.SetRange(ui.portEdit, walk.Rectangle{X: 1, Y: 0, Width: 1, Height: 1})
 
-	keyText, _ := walk.NewLabel(form)
+	keyText, _ := walk.NewLabel(basicGroup)
 	keyText.SetText("访问密钥")
-	grid.SetRange(keyText, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
-	ui.apiKeyEdit, _ = walk.NewLineEdit(form)
+	grid.SetRange(keyText, walk.Rectangle{X: 2, Y: 0, Width: 1, Height: 1})
+	ui.apiKeyEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.apiKeyEdit.SetText(ui.config.APIKey)
 	ui.apiKeyEdit.SetToolTipText("客户端连接 /v1 接口需携带 Authorization: Bearer <访问密钥>，留空则不校验")
-	grid.SetRange(ui.apiKeyEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
-	copyKeyButton, _ := walk.NewPushButton(form)
+	grid.SetRange(ui.apiKeyEdit, walk.Rectangle{X: 3, Y: 0, Width: 1, Height: 1})
+	copyKeyButton, _ := walk.NewPushButton(basicGroup)
 	copyKeyButton.SetText("复制")
 	copyKeyButton.Clicked().Attach(func() {
 		if copyErr := walk.Clipboard().SetText(strings.TrimSpace(ui.apiKeyEdit.Text())); copyErr != nil {
 			walk.MsgBox(ui.window, "复制失败", copyErr.Error(), walk.MsgBoxIconError)
 		}
 	})
-	grid.SetRange(copyKeyButton, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
-	regenerateButton, _ := walk.NewPushButton(form)
+	grid.SetRange(copyKeyButton, walk.Rectangle{X: 4, Y: 0, Width: 1, Height: 1})
+	regenerateButton, _ := walk.NewPushButton(basicGroup)
 	regenerateButton.SetText("重新生成")
 	regenerateButton.Clicked().Attach(func() {
 		ui.apiKeyEdit.SetText(config.NewAPIKey())
 	})
-	grid.SetRange(regenerateButton, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
+	grid.SetRange(regenerateButton, walk.Rectangle{X: 5, Y: 0, Width: 1, Height: 1})
 
-	ui.intervalEdit = addLineRow(form, 2, "健康检测间隔（秒）", strconv.Itoa(ui.config.Health.IntervalSeconds))
-	ui.timeoutEdit = addLineRow(form, 3, "健康检测超时（秒）", strconv.Itoa(ui.config.Health.TimeoutSeconds))
-	ui.slowEdit = addLineRow(form, 4, "慢阈值（毫秒）", strconv.Itoa(ui.config.Health.SlowThresholdMs))
-	autoStart, err := walk.NewCheckBox(form)
+	intervalLabel, _ := walk.NewLabel(basicGroup)
+	intervalLabel.SetText("健康检测间隔（秒）")
+	grid.SetRange(intervalLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
+	ui.intervalEdit, _ = walk.NewLineEdit(basicGroup)
+	ui.intervalEdit.SetText(strconv.Itoa(ui.config.Health.IntervalSeconds))
+	grid.SetRange(ui.intervalEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
+
+	timeoutLabel, _ := walk.NewLabel(basicGroup)
+	timeoutLabel.SetText("检测超时（秒）")
+	grid.SetRange(timeoutLabel, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
+	ui.timeoutEdit, _ = walk.NewLineEdit(basicGroup)
+	ui.timeoutEdit.SetText(strconv.Itoa(ui.config.Health.TimeoutSeconds))
+	grid.SetRange(ui.timeoutEdit, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
+
+	slowLabel, _ := walk.NewLabel(basicGroup)
+	slowLabel.SetText("慢阈值（毫秒）")
+	grid.SetRange(slowLabel, walk.Rectangle{X: 4, Y: 1, Width: 1, Height: 1})
+	ui.slowEdit, _ = walk.NewLineEdit(basicGroup)
+	ui.slowEdit.SetText(strconv.Itoa(ui.config.Health.SlowThresholdMs))
+	grid.SetRange(ui.slowEdit, walk.Rectangle{X: 5, Y: 1, Width: 1, Height: 1})
+
+	autoStart, err := walk.NewCheckBox(basicGroup)
 	if err != nil {
 		return err
 	}
@@ -381,33 +363,87 @@ func (ui *MainWindow) buildSettingsPage() error {
 	if enabled, queryErr := winutil.AutoStartEnabled(); queryErr == nil {
 		autoStart.SetChecked(enabled)
 	}
-	grid.SetRange(autoStart, walk.Rectangle{X: 1, Y: 5, Width: 1, Height: 1})
+	grid.SetRange(autoStart, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
 	ui.autoStartCheck = autoStart
 
-	pathText, _ := walk.NewLabel(form)
-	pathText.SetText("配置文件")
-	grid.SetRange(pathText, walk.Rectangle{X: 0, Y: 6, Width: 1, Height: 1})
+	saveButton, _ := walk.NewPushButton(basicGroup)
+	saveButton.SetText("保存设置")
+	saveButton.Clicked().Attach(ui.saveSettings)
+	grid.SetRange(saveButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
+
 	configDir, _, _ := config.Paths(ui.baseDir)
-	ui.configPathLabel, _ = walk.NewLabel(form)
-	ui.configPathLabel.SetText(filepath.Join(configDir, config.FileName))
-	grid.SetRange(ui.configPathLabel, walk.Rectangle{X: 1, Y: 6, Width: 1, Height: 1})
-	openButton, _ := walk.NewPushButton(form)
+	openButton, _ := walk.NewPushButton(basicGroup)
 	openButton.SetText("打开配置目录")
 	openButton.Clicked().Attach(func() {
 		if openErr := winutil.Open(configDir); openErr != nil {
 			walk.MsgBox(ui.window, "打开失败", openErr.Error(), walk.MsgBoxIconError)
 		}
 	})
-	grid.SetRange(openButton, walk.Rectangle{X: 2, Y: 6, Width: 1, Height: 1})
+	grid.SetRange(openButton, walk.Rectangle{X: 2, Y: 2, Width: 1, Height: 1})
 
-	saveButton, _ := walk.NewPushButton(form)
-	saveButton.SetText("保存设置")
-	saveButton.Clicked().Attach(ui.saveSettings)
-	grid.SetRange(saveButton, walk.Rectangle{X: 1, Y: 7, Width: 1, Height: 1})
+	restartButton, _ := walk.NewPushButton(basicGroup)
+	restartButton.SetText("重启服务")
+	restartButton.Clicked().Attach(ui.restartService)
+	grid.SetRange(restartButton, walk.Rectangle{X: 3, Y: 2, Width: 1, Height: 1})
 
-	note, _ := walk.NewLabel(form)
-	note.SetText("修改服务端口后需要重启服务才能生效。访问密钥修改后立即生效。")
-	grid.SetRange(note, walk.Rectangle{X: 0, Y: 8, Width: 2, Height: 1})
+	pathText, _ := walk.NewLabel(basicGroup)
+	pathText.SetText("配置文件")
+	grid.SetRange(pathText, walk.Rectangle{X: 0, Y: 3, Width: 1, Height: 1})
+	ui.configPathLabel, _ = walk.NewLabel(basicGroup)
+	ui.configPathLabel.SetText(filepath.Join(configDir, config.FileName))
+	grid.SetRange(ui.configPathLabel, walk.Rectangle{X: 1, Y: 3, Width: 5, Height: 1})
+
+	// Codex 管理
+	codexGroup, _ := walk.NewGroupBox(page)
+	codexGroup.SetTitle("Codex 管理")
+	cgGrid := walk.NewGridLayout()
+	cgGrid.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
+	cgGrid.SetSpacing(8)
+	cgGrid.SetColumnStretchFactor(1, 1)
+	codexGroup.SetLayout(cgGrid)
+
+	officialRadio, _ := walk.NewRadioButton(codexGroup)
+	officialRadio.SetText("官方")
+	officialRadio.SetToolTipText("使用 OpenAI 账号直连")
+	cgGrid.SetRange(officialRadio, walk.Rectangle{X: 0, Y: 0, Width: 1, Height: 1})
+	ui.codexOfficialRadio = officialRadio
+
+	modelPilotRadio, _ := walk.NewRadioButton(codexGroup)
+	modelPilotRadio.SetText("ModelPilot")
+	modelPilotRadio.SetToolTipText("通过本地网关转发")
+	cgGrid.SetRange(modelPilotRadio, walk.Rectangle{X: 1, Y: 0, Width: 1, Height: 1})
+	ui.codexModelPilotRadio = modelPilotRadio
+
+	pathLabel, _ := walk.NewLabel(codexGroup)
+	pathLabel.SetText("Codex 路径")
+	cgGrid.SetRange(pathLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
+	ui.codexPathEdit, _ = walk.NewLineEdit(codexGroup)
+	ui.codexPathEdit.SetToolTipText("Codex 可执行文件路径，可手动修改；留空则自动探测")
+	cgGrid.SetRange(ui.codexPathEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
+	chooseButton, _ := walk.NewPushButton(codexGroup)
+	chooseButton.SetText("选择")
+	chooseButton.SetToolTipText("打开文件对话框手动选择 Codex 可执行文件")
+	chooseButton.Clicked().Attach(ui.chooseCodexPath)
+	cgGrid.SetRange(chooseButton, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
+	detectButton, _ := walk.NewPushButton(codexGroup)
+	detectButton.SetText("自动探测")
+	detectButton.Clicked().Attach(ui.detectCodexPath)
+	cgGrid.SetRange(detectButton, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
+	ui.codexDetectButton = detectButton
+
+	applyButton, _ := walk.NewPushButton(codexGroup)
+	applyButton.SetText("写入配置并重启 Codex")
+	applyButton.Clicked().Attach(ui.applyCodexConfig)
+	cgGrid.SetRange(applyButton, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
+	ui.codexApplyButton = applyButton
+
+	// 操作日志
+	logLabel, _ := walk.NewLabel(page)
+	logLabel.SetText("操作日志")
+	ui.codexLogEdit, _ = walk.NewTextEdit(page)
+	ui.codexLogEdit.SetReadOnly(true)
+
+	ui.refreshCodexStatus()
 	return nil
 }
 
@@ -484,6 +520,7 @@ func (ui *MainWindow) refresh() {
 	ui.refreshStats()
 	ui.refreshProviderTable()
 	ui.refreshRouteTable()
+	ui.refreshCodexStatus()
 }
 
 func (ui *MainWindow) refreshService() {
@@ -504,11 +541,6 @@ func (ui *MainWindow) refreshStats() {
 	global := ui.stats.Global()
 	ui.statsLabel.SetText(fmt.Sprintf("请求 %d 次 | 成功 %d 次 | 失败 %d 次 | 平均响应 %d ms",
 		global.Requests, global.Successes, global.Failures, global.AverageLatency.Milliseconds()))
-	rows := make([]stats.ProviderRow, 0, len(ui.config.Providers))
-	for _, providerEntry := range ui.config.Providers {
-		rows = append(rows, ui.stats.ProviderRow(providerEntry.Name))
-	}
-	ui.statsModel.setRows(rows)
 }
 
 func (ui *MainWindow) refreshProviderTable() {
@@ -518,7 +550,7 @@ func (ui *MainWindow) refreshProviderTable() {
 		if value, ok := ui.monitor.Status(providerEntry.Name); ok {
 			info = value
 		}
-		rows = append(rows, providerRow{provider: providerEntry, health: info})
+		rows = append(rows, providerRow{provider: providerEntry, health: info, stats: ui.stats.ProviderRow(providerEntry.Name)})
 	}
 	ui.providerModel.setRows(rows)
 }
@@ -530,10 +562,6 @@ func (ui *MainWindow) refreshRouteTable() {
 func (ui *MainWindow) selectedProvider() (config.Provider, bool) {
 	row, ok := ui.providerModel.row(ui.providerTable.CurrentIndex())
 	return row.provider, ok
-}
-
-func (ui *MainWindow) selectedRoute() (config.ModelRoute, bool) {
-	return ui.routeModel.row(ui.routeTable.CurrentIndex())
 }
 
 func (ui *MainWindow) addProvider() {
@@ -556,7 +584,7 @@ func (ui *MainWindow) editSelectedProvider() {
 	}
 	providers := append([]config.Provider{}, ui.config.Providers...)
 	for index := range providers {
-		if providers[index].Name == provider.Name {
+		if providers[index].Name == selected.Name {
 			providers[index] = provider
 			break
 		}
@@ -599,56 +627,143 @@ func (ui *MainWindow) referencesProvider(name string) []string {
 }
 
 func (ui *MainWindow) applyProviders(providers []config.Provider) {
-	previous := ui.config.Providers
+	previous := ui.config
 	ui.config.Providers = providers
+	ui.config.ModelRoutes = config.DeriveRoutes(providers, ui.config.ModelRoutes)
 	if err := ui.applyConfig(); err != nil {
-		ui.config.Providers = previous
+		ui.config = previous
 	}
 }
 
-func (ui *MainWindow) addRoute() {
-	route, ok := editRoute(ui.window, config.ModelRoute{Fallback: boolValue(true)}, ui.config.Providers)
-	if !ok {
+// chooseCodexPath 打开文件选择对话框，手动选择 Codex 可执行文件。
+func (ui *MainWindow) chooseCodexPath() {
+	dlg := new(walk.FileDialog)
+	dlg.Title = "选择 Codex 可执行文件"
+	dlg.Filter = "可执行文件 (*.exe)|*.exe"
+	accepted, err := dlg.ShowOpen(ui.window)
+	if err != nil {
+		walk.MsgBox(ui.window, "选择失败", err.Error(), walk.MsgBoxIconError)
 		return
 	}
-	routes := append(append([]config.ModelRoute{}, ui.config.ModelRoutes...), route)
-	ui.applyRoutes(routes)
+	if accepted {
+		ui.codexPathEdit.SetText(dlg.FilePath)
+		ui.appendCodexLog("已选择 Codex 路径：%s", dlg.FilePath)
+	}
 }
 
-func (ui *MainWindow) editSelectedRoute() {
-	selected, ok := ui.selectedRoute()
-	if !ok {
+// detectCodexPath 重新探测 Codex 路径并填入输入框。
+func (ui *MainWindow) detectCodexPath() {
+	path, err := codex.DetectCodex()
+	if err != nil {
+		ui.appendCodexLog("自动探测 Codex 路径失败：%v；重启时将使用应用 ID 方式启动", err)
 		return
 	}
-	route, accepted := editRoute(ui.window, selected, ui.config.Providers)
-	if !accepted {
+	ui.codexPathEdit.SetText(path)
+	ui.appendCodexLog("探测到 Codex 路径：%s", path)
+}
+
+// appendCodexLog 向 Codex 页操作日志追加一行。
+func (ui *MainWindow) appendCodexLog(format string, args ...any) {
+	if ui.codexLogEdit == nil {
+		return
+	}
+	ui.codexLogEdit.AppendText(time.Now().Format("15:04:05") + " " + fmt.Sprintf(format, args...) + "\r\n")
+}
+
+// refreshCodexStatus 读取 Codex 当前连接模式，更新单选状态并填充路径。
+func (ui *MainWindow) refreshCodexStatus() {
+	mode, err := codex.CurrentMode()
+	if err != nil {
+		ui.appendCodexLog("读取 Codex 配置失败：%v", err)
+		return
+	}
+	if ui.codexModelPilotRadio != nil && ui.codexOfficialRadio != nil {
+		ui.codexModelPilotRadio.SetChecked(mode == codex.ModeModelPilot)
+		ui.codexOfficialRadio.SetChecked(mode != codex.ModeModelPilot)
+	}
+	if ui.codexPathEdit != nil && strings.TrimSpace(ui.codexPathEdit.Text()) == "" {
+		if path, detectErr := codex.DetectCodex(); detectErr == nil {
+			ui.codexPathEdit.SetText(path)
+		}
+	}
+}
+
+// applyCodexConfig 将所选模式写入 Codex 配置并重启 Codex。
+func (ui *MainWindow) applyCodexConfig() {
+	mode := codex.ModeOfficial
+	if ui.codexModelPilotRadio.Checked() {
+		mode = codex.ModeModelPilot
+	}
+	opts := codex.Options{BaseURL: ui.router.Address() + "/v1"}
+	if len(ui.config.ModelRoutes) > 0 {
+		opts.Model = ui.config.ModelRoutes[0].Name
+	}
+	ui.codexApplyButton.SetEnabled(false)
+	go func() {
+		// 顺序：先关闭 Codex（避免运行中的 Codex 写回配置覆盖我们的修改），
+		// 再写入配置，最后启动 Codex
+		stopErr := codex.StopCodex()
+		var applyErr error
+		if stopErr == nil {
+			applyErr = codex.ApplyMode(mode, opts)
+		}
+		var startErr error
+		if stopErr == nil && applyErr == nil {
+			startErr = codex.StartCodex(strings.TrimSpace(ui.codexPathEdit.Text()))
+		}
+		ui.window.Synchronize(func() {
+			ui.codexApplyButton.SetEnabled(true)
+			ui.refreshCodexStatus()
+			if stopErr != nil {
+				ui.appendCodexLog("关闭 Codex 失败：%v", stopErr)
+				return
+			}
+			if applyErr != nil {
+				ui.appendCodexLog("写入配置失败：%v", applyErr)
+				return
+			}
+			if startErr != nil {
+				ui.appendCodexLog("配置已写入，但启动 Codex 失败：%v", startErr)
+				return
+			}
+			label := "官方"
+			if mode == codex.ModeModelPilot {
+				label = "ModelPilot"
+			}
+			ui.appendCodexLog("已关闭 Codex，写入 %s 模式配置并重新启动", label)
+		})
+	}()
+}
+
+// restartService 重启本地 API 服务（用于端口等修改后手动生效）。
+func (ui *MainWindow) restartService() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		restartErr := ui.router.Restart(ctx)
+		cancel()
+		ui.window.Synchronize(func() {
+			if restartErr != nil {
+				walk.MsgBox(ui.window, "重启失败", restartErr.Error(), walk.MsgBoxIconError)
+			}
+			ui.refreshService()
+		})
+	}()
+}
+
+// moveSelectedRoute 调整模型页中选中路由的顺序（-1 上移，1 下移）。
+func (ui *MainWindow) moveSelectedRoute(offset int) {
+	index := ui.routeTable.CurrentIndex()
+	if index < 0 || index >= len(ui.config.ModelRoutes) {
+		return
+	}
+	target := index + offset
+	if target < 0 || target >= len(ui.config.ModelRoutes) {
 		return
 	}
 	routes := append([]config.ModelRoute{}, ui.config.ModelRoutes...)
-	for index := range routes {
-		if routes[index].Name == route.Name {
-			routes[index] = route
-			break
-		}
-	}
+	routes[index], routes[target] = routes[target], routes[index]
 	ui.applyRoutes(routes)
-}
-
-func (ui *MainWindow) deleteSelectedRoute() {
-	selected, ok := ui.selectedRoute()
-	if !ok {
-		return
-	}
-	if walk.MsgBox(ui.window, "删除模型路由", fmt.Sprintf("确定删除 %s？", selected.Name), walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != int(walk.DlgCmdYes) {
-		return
-	}
-	routes := make([]config.ModelRoute, 0, len(ui.config.ModelRoutes))
-	for _, route := range ui.config.ModelRoutes {
-		if route.Name != selected.Name {
-			routes = append(routes, route)
-		}
-	}
-	ui.applyRoutes(routes)
+	ui.routeTable.SetCurrentIndex(target)
 }
 
 func (ui *MainWindow) applyRoutes(routes []config.ModelRoute) {
@@ -666,6 +781,15 @@ func (ui *MainWindow) applyConfig() error {
 	}
 	ui.router.UpdateConfig(ui.config)
 	ui.monitor.UpdateConfig(ui.config)
+	// 同步 Codex 模型目录与激活模型一致
+	routes := config.DeriveRoutes(ui.config.Providers, nil)
+	modelNames := make([]string, 0, len(routes))
+	for _, route := range routes {
+		modelNames = append(modelNames, route.Name)
+	}
+	if err := codex.SyncCatalog(modelNames); err != nil {
+		ui.logger.Printf("同步 Codex 模型目录失败: %v", err)
+	}
 	ui.refresh()
 	return nil
 }
@@ -698,21 +822,6 @@ func (ui *MainWindow) saveSettings() {
 	if enabled, queryErr := winutil.AutoStartEnabled(); queryErr == nil && enabled != ui.autoStartCheck.Checked() {
 		if err := winutil.SetAutoStart(ui.autoStartCheck.Checked()); err != nil {
 			walk.MsgBox(ui.window, "设置失败", err.Error(), walk.MsgBoxIconError)
-		}
-	}
-	if port != previous.Service.Port && ui.router.Running() {
-		if walk.MsgBox(ui.window, "端口已修改", "是否立即重启服务以应用新端口？", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) == int(walk.DlgCmdYes) {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				restartErr := ui.router.Restart(ctx)
-				cancel()
-				ui.window.Synchronize(func() {
-					if restartErr != nil {
-						walk.MsgBox(ui.window, "重启失败", restartErr.Error(), walk.MsgBoxIconError)
-					}
-					ui.refreshService()
-				})
-			}()
 		}
 	}
 	walk.MsgBox(ui.window, "设置已保存", "设置已保存。", walk.MsgBoxIconInformation)
@@ -776,6 +885,8 @@ func (ui *MainWindow) exit() {
 		_ = ui.tray.SetVisible(false)
 	}
 	ui.window.Close()
+	// 双保险：即使窗口关闭流程被取消，也强制退出消息循环
+	walk.App().Exit(0)
 }
 
 func EnsureResourceIcon(baseDir string, data []byte) error {

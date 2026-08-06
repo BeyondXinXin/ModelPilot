@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -68,6 +69,48 @@ func (c *Client) ChatCompletion(ctx context.Context, provider config.Provider, m
 // Responses 转发 Responses API 请求（Codex 等客户端使用）。
 func (c *Client) Responses(ctx context.Context, provider config.Provider, model string, payload map[string]any) (*http.Response, error) {
 	return c.Call(ctx, provider, EndpointResponses, model, payload)
+}
+
+// ListModels 获取上游 Provider 的模型列表（GET /models），返回去重后的模型名。
+func (c *Client) ListModels(ctx context.Context, provider config.Provider) ([]string, error) {
+	target := strings.TrimRight(provider.BaseURL, "/") + "/models"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	if provider.APIKey != "" {
+		request.Header.Set("Authorization", "Bearer "+provider.APIKey)
+	}
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return nil, classifyError(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("上游返回 HTTP %d", response.StatusCode)
+	}
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("解析模型列表失败: %w", err)
+	}
+	seen := make(map[string]struct{}, len(payload.Data))
+	models := make([]string, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		models = append(models, id)
+	}
+	return models, nil
 }
 
 // FallbackStatus 判断上游返回的 HTTP 状态码是否应触发切换到下一个 Provider。
