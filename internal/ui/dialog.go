@@ -231,6 +231,99 @@ func boolValue(value bool) *bool {
 	return &value
 }
 
+// editRouteProviders 调整模型的路由 Provider 调度顺序（回退顺序）。
+func editRouteProviders(owner walk.Form, route config.ModelRoute) (config.ModelRoute, bool) {
+	dialog, err := walk.NewDialog(owner)
+	if err != nil {
+		return config.ModelRoute{}, false
+	}
+	defer dialog.Dispose()
+	dialog.SetTitle("模型 Provider 调度")
+	layout := walk.NewVBoxLayout()
+	layout.SetMargins(walk.Margins{HNear: 14, VNear: 14, HFar: 14, VFar: 14})
+	layout.SetSpacing(10)
+	dialog.SetLayout(layout)
+
+	modelLabel, _ := walk.NewLabel(dialog)
+	modelLabel.SetText("模型：" + route.Name)
+
+	list, _ := walk.NewListBox(dialog)
+	list.SetMinMaxSize(walk.Size{Width: 320, Height: 160}, walk.Size{})
+	names := make([]string, 0, len(route.Providers))
+	for _, entry := range route.Providers {
+		names = append(names, entry.Provider)
+	}
+	if len(names) > 0 {
+		_ = list.SetModel(names)
+		_ = list.SetCurrentIndex(0)
+	}
+
+	buttons, _ := walk.NewComposite(dialog)
+	buttonLayout := walk.NewHBoxLayout()
+	buttonLayout.SetMargins(walk.Margins{})
+	buttonLayout.SetSpacing(8)
+	buttons.SetLayout(buttonLayout)
+	_, _ = walk.NewHSpacer(buttons)
+	upButton, _ := walk.NewPushButton(buttons)
+	upButton.SetText("上移")
+	downButton, _ := walk.NewPushButton(buttons)
+	downButton.SetText("下移")
+	saveButton, _ := walk.NewPushButton(buttons)
+	saveButton.SetText("保存")
+	cancelButton, _ := walk.NewPushButton(buttons)
+	cancelButton.SetText("取消")
+	cancelButton.Clicked().Attach(dialog.Cancel)
+
+	refreshList := func() {
+		current := list.CurrentIndex()
+		_ = list.SetModel(names)
+		if current >= 0 && current < len(names) {
+			_ = list.SetCurrentIndex(current)
+		}
+	}
+	upButton.Clicked().Attach(func() {
+		index := list.CurrentIndex()
+		if index > 0 {
+			names[index-1], names[index] = names[index], names[index-1]
+			refreshList()
+			_ = list.SetCurrentIndex(index - 1)
+		}
+	})
+	downButton.Clicked().Attach(func() {
+		index := list.CurrentIndex()
+		if index >= 0 && index < len(names)-1 {
+			names[index+1], names[index] = names[index], names[index+1]
+			refreshList()
+			_ = list.SetCurrentIndex(index + 1)
+		}
+	})
+
+	note, _ := walk.NewLabel(dialog)
+	note.SetText("Provider 顺序即故障回退顺序：优先使用上方的 Provider。")
+
+	result := route
+	saveButton.Clicked().Attach(func() {
+		ordered := make([]config.RouteProvider, 0, len(names))
+		for _, name := range names {
+			for _, entry := range route.Providers {
+				if entry.Provider == name {
+					ordered = append(ordered, entry)
+					break
+				}
+			}
+		}
+		result.Providers = ordered
+		dialog.Accept()
+	})
+
+	dialog.SetMinMaxSize(walk.Size{Width: 360, Height: 320}, walk.Size{})
+	dialog.SetSize(walk.Size{Width: 360, Height: 320})
+	if dialog.Run() != int(walk.DlgCmdOK) {
+		return config.ModelRoute{}, false
+	}
+	return result, true
+}
+
 // editModelName 弹窗修改模型名称，existing 为不可重复的模型名列表（不含当前值）。
 func editModelName(owner walk.Form, current string, existing []string) (string, bool) {
 	dialog, err := walk.NewDialog(owner)

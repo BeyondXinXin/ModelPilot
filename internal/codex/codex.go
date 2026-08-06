@@ -86,7 +86,7 @@ func ApplyMode(mode Mode, opts Options) error {
 	case ModeOfficial:
 		result = applyOfficial(lines)
 	default:
-		return fmt.Errorf("未知的 Codex 模式: %s", mode)
+		return fmt.Errorf("未知的 ChatGPT 模式: %s", mode)
 	}
 	updated := joinLines(result, detectNewline(original))
 	if !bytes.Equal(updated, original) {
@@ -102,35 +102,25 @@ func ApplyMode(mode Mode, opts Options) error {
 	return nil
 }
 
-// StopCodex 结束 Codex 桌面应用：先尝试优雅关闭（WM_CLOSE），超时或应用无窗口时强杀，
-// 并等待进程完全退出及应用状态清理完成。
+// StopCodex 结束 Codex 桌面应用的全部进程：codex.exe（app-server）与 ChatGPT.exe（Electron 主进程及子进程）。
+// 只杀其中一个会导致下次启动时实例状态错乱，必须全部终止。
 func StopCodex() error {
-	out, _ := exec.Command("powershell", "-NoProfile", "-Command",
-		"$procs = Get-Process -Name codex -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*OpenAI.Codex*' }; $any = $false; foreach ($p in $procs) { if ($p.CloseMainWindow()) { $any = $true } }; if ($any) { Write-Output 'CLOSED' } else { Write-Output 'NOWINDOW' }").Output()
-	if strings.TrimSpace(string(out)) == "CLOSED" {
-		// 有窗口：等待优雅退出（最多 8 秒），超时再强杀
-		if waitForExit(8 * time.Second) {
-			time.Sleep(1500 * time.Millisecond)
-			return nil
-		}
-	}
-	// 无窗口或优雅退出超时：强杀
 	kill := exec.Command("powershell", "-NoProfile", "-Command",
-		"Get-Process -Name codex -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*OpenAI.Codex*' } | Stop-Process -Force")
+		"Get-Process -Name codex,ChatGPT -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*OpenAI.Codex*' } | Stop-Process -Force")
 	_ = kill.Run()
 	if waitForExit(5 * time.Second) {
 		time.Sleep(1500 * time.Millisecond)
 		return nil
 	}
-	return errors.New("Codex 进程未能完全退出")
+	return errors.New("ChatGPT 进程未能完全退出")
 }
 
-// waitForExit 轮询等待 Codex 进程全部退出，超时返回 false。
+// waitForExit 轮询等待 Codex 相关进程（codex.exe/ChatGPT.exe）全部退出，超时返回 false。
 func waitForExit(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		out, _ := exec.Command("powershell", "-NoProfile", "-Command",
-			"@(Get-Process -Name codex -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*OpenAI.Codex*' }).Count").Output()
+			"@(Get-Process -Name codex,ChatGPT -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*OpenAI.Codex*' }).Count").Output()
 		if strings.TrimSpace(string(out)) == "0" {
 			return true
 		}
@@ -160,16 +150,16 @@ func isMSIXPath(path string) bool {
 	return strings.Contains(lower, "windowsapps") && strings.Contains(lower, "openai.codex")
 }
 
-// verifyCodexStarted 启动后短暂等待并确认 Codex 进程存活。
+// verifyCodexStarted 启动后短暂等待并确认 Codex 相关进程存活。
 func verifyCodexStarted() error {
 	time.Sleep(3 * time.Second)
 	out, err := exec.Command("powershell", "-NoProfile", "-Command",
-		"@(Get-Process -Name codex -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*OpenAI.Codex*' }).Count").Output()
+		"@(Get-Process -Name codex,ChatGPT -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*OpenAI.Codex*' }).Count").Output()
 	if err != nil {
 		return nil
 	}
 	if strings.TrimSpace(string(out)) == "0" {
-		return errors.New("Codex 启动后立即退出，可能显示意外停止页面，请手动重启")
+		return errors.New("ChatGPT 启动后立即退出，可能显示意外停止页面，请手动重启")
 	}
 	return nil
 }
@@ -251,11 +241,11 @@ func launchCodex() error {
 		return findErr
 	}
 	if isMSIXPath(executable) {
-		return errors.New("未找到可执行的 Codex，请从开始菜单手动启动")
+		return errors.New("未找到可执行的 ChatGPT，请从开始菜单手动启动")
 	}
 	cmd := exec.Command(executable)
 	if startErr := cmd.Start(); startErr != nil {
-		return fmt.Errorf("启动 Codex 失败: %w", startErr)
+		return fmt.Errorf("启动 ChatGPT 失败: %w", startErr)
 	}
 	return nil
 }
@@ -375,7 +365,7 @@ func findCodexExecutable() (string, error) {
 	if best != "" {
 		return best, nil
 	}
-	return "", errors.New("未找到 Codex 可执行文件，请从开始菜单手动启动 Codex")
+	return "", errors.New("未找到 ChatGPT 可执行文件，请从开始菜单手动启动 ChatGPT")
 }
 
 // versionOf 提取 MSIX 包目录中的版本号，如 OpenAI.Codex_26.730.8199.0_x64__... → 26.730.8199.0。

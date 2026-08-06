@@ -203,7 +203,7 @@ func (ui *MainWindow) buildOverviewPage() error {
 		ui.refreshStats()
 	})
 
-	// 上下分割：上半 Provider 表格，下半模型表格
+	// 上下分割：上半供应商表格，下半模型表格
 	splitter, err := walk.NewVSplitter(page)
 	if err != nil {
 		return err
@@ -214,7 +214,13 @@ func (ui *MainWindow) buildOverviewPage() error {
 	providerLayout.SetMargins(walk.Margins{})
 	providerLayout.SetSpacing(6)
 	providerPane.SetLayout(providerLayout)
-	providerToolbar, _ := walk.NewComposite(providerPane)
+	providerGroup, _ := walk.NewGroupBox(providerPane)
+	providerGroup.SetTitle("供应商")
+	providerGroupLayout := walk.NewVBoxLayout()
+	providerGroupLayout.SetMargins(walk.Margins{HNear: 8, VNear: 6, HFar: 8, VFar: 6})
+	providerGroupLayout.SetSpacing(6)
+	providerGroup.SetLayout(providerGroupLayout)
+	providerToolbar, _ := walk.NewComposite(providerGroup)
 	providerToolbarLayout := walk.NewHBoxLayout()
 	providerToolbarLayout.SetMargins(walk.Margins{})
 	providerToolbarLayout.SetSpacing(6)
@@ -224,8 +230,8 @@ func (ui *MainWindow) buildOverviewPage() error {
 	ui.addButton(providerToolbar, "删除", ui.deleteSelectedProvider)
 	_, _ = walk.NewHSpacer(providerToolbar)
 	providerTitle, _ := walk.NewLabel(providerToolbar)
-	providerTitle.SetText("Provider")
-	providerTable, err := walk.NewTableView(providerPane)
+	providerTitle.SetText("供应商（激活的模型会出现在下方模型列表）")
+	providerTable, err := walk.NewTableView(providerGroup)
 	if err != nil {
 		return err
 	}
@@ -250,17 +256,21 @@ func (ui *MainWindow) buildOverviewPage() error {
 	routeLayout.SetMargins(walk.Margins{})
 	routeLayout.SetSpacing(6)
 	routePane.SetLayout(routeLayout)
-	routeToolbar, _ := walk.NewComposite(routePane)
+	routeGroup, _ := walk.NewGroupBox(routePane)
+	routeGroup.SetTitle("模型")
+	routeGroupLayout := walk.NewVBoxLayout()
+	routeGroupLayout.SetMargins(walk.Margins{HNear: 8, VNear: 6, HFar: 8, VFar: 6})
+	routeGroupLayout.SetSpacing(6)
+	routeGroup.SetLayout(routeGroupLayout)
+	routeToolbar, _ := walk.NewComposite(routeGroup)
 	routeToolbarLayout := walk.NewHBoxLayout()
 	routeToolbarLayout.SetMargins(walk.Margins{})
 	routeToolbarLayout.SetSpacing(6)
 	routeToolbar.SetLayout(routeToolbarLayout)
-	ui.addButton(routeToolbar, "上移", func() { ui.moveSelectedRoute(-1) })
-	ui.addButton(routeToolbar, "下移", func() { ui.moveSelectedRoute(1) })
 	_, _ = walk.NewHSpacer(routeToolbar)
 	routeTitle, _ := walk.NewLabel(routeToolbar)
-	routeTitle.SetText("模型（由 Provider 激活的模型自动生成）")
-	routeTable, err := walk.NewTableView(routePane)
+	routeTitle.SetText("拖动调整模型顺序（ChatGPT 展示顺序），双击设置 Provider 调度")
+	routeTable, err := walk.NewTableView(routeGroup)
 	if err != nil {
 		return err
 	}
@@ -270,7 +280,7 @@ func (ui *MainWindow) buildOverviewPage() error {
 	for _, column := range []struct {
 		title string
 		width int
-	}{{"模型名称", 160}, {"路由 Provider", 460}, {"回退", 70}} {
+	}{{"模型名称", 180}, {"Provider 调度", 500}} {
 		viewColumn := walk.NewTableViewColumn()
 		viewColumn.SetTitle(column.title)
 		viewColumn.SetWidth(column.width)
@@ -278,6 +288,31 @@ func (ui *MainWindow) buildOverviewPage() error {
 			return err
 		}
 	}
+	// 双击：打开 Provider 调度设置
+	routeTable.ItemActivated().Attach(ui.editSelectedRouteOrder)
+	// 拖动：调整模型顺序（即 ChatGPT 模型展示顺序）
+	dragFrom := -1
+	routeTable.MouseDown().Attach(func(x, y int, button walk.MouseButton) {
+		if button == walk.LeftButton {
+			dragFrom = routeTable.IndexAt(x, y)
+		}
+	})
+	routeTable.MouseUp().Attach(func(x, y int, button walk.MouseButton) {
+		if dragFrom < 0 {
+			return
+		}
+		target := routeTable.IndexAt(x, y)
+		dragFrom = -1
+		if target < 0 || target == dragFrom || target >= len(ui.config.ModelRoutes) || dragFrom >= len(ui.config.ModelRoutes) {
+			return
+		}
+		routes := append([]config.ModelRoute{}, ui.config.ModelRoutes...)
+		item := routes[dragFrom]
+		routes = append(routes[:dragFrom], routes[dragFrom+1:]...)
+		routes = append(routes[:target], append([]config.ModelRoute{item}, routes[target:]...)...)
+		ui.applyRoutes(routes)
+		routeTable.SetCurrentIndex(target)
+	})
 	return nil
 }
 
@@ -393,9 +428,9 @@ func (ui *MainWindow) buildSettingsPage() error {
 	ui.configPathLabel.SetText(filepath.Join(configDir, config.FileName))
 	grid.SetRange(ui.configPathLabel, walk.Rectangle{X: 1, Y: 3, Width: 5, Height: 1})
 
-	// Codex 管理
+	// ChatGPT 管理
 	codexGroup, _ := walk.NewGroupBox(page)
-	codexGroup.SetTitle("Codex 管理")
+	codexGroup.SetTitle("ChatGPT 管理")
 	cgGrid := walk.NewGridLayout()
 	cgGrid.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
 	cgGrid.SetSpacing(8)
@@ -415,14 +450,14 @@ func (ui *MainWindow) buildSettingsPage() error {
 	ui.codexModelPilotRadio = modelPilotRadio
 
 	pathLabel, _ := walk.NewLabel(codexGroup)
-	pathLabel.SetText("Codex 路径")
+	pathLabel.SetText("ChatGPT 路径")
 	cgGrid.SetRange(pathLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
 	ui.codexPathEdit, _ = walk.NewLineEdit(codexGroup)
-	ui.codexPathEdit.SetToolTipText("Codex 可执行文件路径，可手动修改；留空则自动探测")
+	ui.codexPathEdit.SetToolTipText("ChatGPT 可执行文件路径，可手动修改；留空则自动探测")
 	cgGrid.SetRange(ui.codexPathEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
 	chooseButton, _ := walk.NewPushButton(codexGroup)
 	chooseButton.SetText("选择")
-	chooseButton.SetToolTipText("打开文件对话框手动选择 Codex 可执行文件")
+	chooseButton.SetToolTipText("打开文件对话框手动选择 ChatGPT 可执行文件")
 	chooseButton.Clicked().Attach(ui.chooseCodexPath)
 	cgGrid.SetRange(chooseButton, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
 	detectButton, _ := walk.NewPushButton(codexGroup)
@@ -432,7 +467,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	ui.codexDetectButton = detectButton
 
 	applyButton, _ := walk.NewPushButton(codexGroup)
-	applyButton.SetText("写入配置并重启 Codex")
+	applyButton.SetText("写入配置并重启 ChatGPT")
 	applyButton.Clicked().Attach(ui.applyCodexConfig)
 	cgGrid.SetRange(applyButton, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
 	ui.codexApplyButton = applyButton
@@ -635,10 +670,10 @@ func (ui *MainWindow) applyProviders(providers []config.Provider) {
 	}
 }
 
-// chooseCodexPath 打开文件选择对话框，手动选择 Codex 可执行文件。
+// chooseCodexPath 打开文件选择对话框，手动选择 ChatGPT 可执行文件。
 func (ui *MainWindow) chooseCodexPath() {
 	dlg := new(walk.FileDialog)
-	dlg.Title = "选择 Codex 可执行文件"
+	dlg.Title = "选择 ChatGPT 可执行文件"
 	dlg.Filter = "可执行文件 (*.exe)|*.exe"
 	accepted, err := dlg.ShowOpen(ui.window)
 	if err != nil {
@@ -647,19 +682,19 @@ func (ui *MainWindow) chooseCodexPath() {
 	}
 	if accepted {
 		ui.codexPathEdit.SetText(dlg.FilePath)
-		ui.appendCodexLog("已选择 Codex 路径：%s", dlg.FilePath)
+		ui.appendCodexLog("已选择 ChatGPT 路径：%s", dlg.FilePath)
 	}
 }
 
-// detectCodexPath 重新探测 Codex 路径并填入输入框。
+// detectCodexPath 重新探测 ChatGPT 路径并填入输入框。
 func (ui *MainWindow) detectCodexPath() {
 	path, err := codex.DetectCodex()
 	if err != nil {
-		ui.appendCodexLog("自动探测 Codex 路径失败：%v；重启时将使用应用 ID 方式启动", err)
+		ui.appendCodexLog("自动探测 ChatGPT 路径失败：%v；重启时将使用应用 ID 方式启动", err)
 		return
 	}
 	ui.codexPathEdit.SetText(path)
-	ui.appendCodexLog("探测到 Codex 路径：%s", path)
+	ui.appendCodexLog("探测到 ChatGPT 路径：%s", path)
 }
 
 // appendCodexLog 向 Codex 页操作日志追加一行。
@@ -670,11 +705,11 @@ func (ui *MainWindow) appendCodexLog(format string, args ...any) {
 	ui.codexLogEdit.AppendText(time.Now().Format("15:04:05") + " " + fmt.Sprintf(format, args...) + "\r\n")
 }
 
-// refreshCodexStatus 读取 Codex 当前连接模式，更新单选状态并填充路径。
+// refreshCodexStatus 读取 ChatGPT 当前连接模式，更新单选状态并填充路径。
 func (ui *MainWindow) refreshCodexStatus() {
 	mode, err := codex.CurrentMode()
 	if err != nil {
-		ui.appendCodexLog("读取 Codex 配置失败：%v", err)
+		ui.appendCodexLog("读取 ChatGPT 配置失败：%v", err)
 		return
 	}
 	if ui.codexModelPilotRadio != nil && ui.codexOfficialRadio != nil {
@@ -715,7 +750,7 @@ func (ui *MainWindow) applyCodexConfig() {
 			ui.codexApplyButton.SetEnabled(true)
 			ui.refreshCodexStatus()
 			if stopErr != nil {
-				ui.appendCodexLog("关闭 Codex 失败：%v", stopErr)
+				ui.appendCodexLog("关闭 ChatGPT 失败：%v", stopErr)
 				return
 			}
 			if applyErr != nil {
@@ -723,14 +758,14 @@ func (ui *MainWindow) applyCodexConfig() {
 				return
 			}
 			if startErr != nil {
-				ui.appendCodexLog("配置已写入，但启动 Codex 失败：%v", startErr)
+				ui.appendCodexLog("配置已写入，但启动 ChatGPT 失败：%v", startErr)
 				return
 			}
 			label := "官方"
 			if mode == codex.ModeModelPilot {
 				label = "ModelPilot"
 			}
-			ui.appendCodexLog("已关闭 Codex，写入 %s 模式配置并重新启动", label)
+			ui.appendCodexLog("已关闭 ChatGPT，写入 %s 模式配置并重新启动", label)
 		})
 	}()
 }
@@ -750,20 +785,22 @@ func (ui *MainWindow) restartService() {
 	}()
 }
 
-// moveSelectedRoute 调整模型页中选中路由的顺序（-1 上移，1 下移）。
-func (ui *MainWindow) moveSelectedRoute(offset int) {
+// editSelectedRouteOrder 双击模型，打开 Provider 调度顺序设置。
+func (ui *MainWindow) editSelectedRouteOrder() {
 	index := ui.routeTable.CurrentIndex()
-	if index < 0 || index >= len(ui.config.ModelRoutes) {
+	route, ok := ui.routeModel.row(index)
+	if !ok {
 		return
 	}
-	target := index + offset
-	if target < 0 || target >= len(ui.config.ModelRoutes) {
+	updated, accepted := editRouteProviders(ui.window, route)
+	if !accepted {
 		return
 	}
 	routes := append([]config.ModelRoute{}, ui.config.ModelRoutes...)
-	routes[index], routes[target] = routes[target], routes[index]
+	if index >= 0 && index < len(routes) {
+		routes[index] = updated
+	}
 	ui.applyRoutes(routes)
-	ui.routeTable.SetCurrentIndex(target)
 }
 
 func (ui *MainWindow) applyRoutes(routes []config.ModelRoute) {

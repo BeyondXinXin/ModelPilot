@@ -405,6 +405,27 @@ func DeriveRoutes(providers []Provider, previous []ModelRoute) []ModelRoute {
 			continue
 		}
 		added[route.Name] = struct{}{}
+		// 沿用已有路由的 Provider 调度顺序，再追加新出现的 Provider
+		ordered := make([]string, 0, len(entry.providers))
+		seenOrder := make(map[string]struct{}, len(entry.providers))
+		for _, routeProvider := range route.Providers {
+			if !containsString(entry.providers, routeProvider.Provider) {
+				continue
+			}
+			if _, done := seenOrder[routeProvider.Provider]; done {
+				continue
+			}
+			seenOrder[routeProvider.Provider] = struct{}{}
+			ordered = append(ordered, routeProvider.Provider)
+		}
+		for _, name := range entry.providers {
+			if _, done := seenOrder[name]; done {
+				continue
+			}
+			seenOrder[name] = struct{}{}
+			ordered = append(ordered, name)
+		}
+		entry.providers = ordered
 		build(entry)
 	}
 	remaining := make([]*modelEntry, 0, len(byModel))

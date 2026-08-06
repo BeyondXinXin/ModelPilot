@@ -176,3 +176,23 @@ func TestDeriveRoutesKeepsOrder(t *testing.T) {
 		t.Fatalf("unexpected order %v %v %v", routes[0].Name, routes[1].Name, routes[2].Name)
 	}
 }
+
+func TestDeriveRoutesKeepsProviderOrder(t *testing.T) {
+	enabled := true
+	providers := []Provider{
+		{Name: "a", Enabled: &enabled, Models: []ProviderModel{{Name: "m1"}}},
+		{Name: "b", Enabled: &enabled, Models: []ProviderModel{{Name: "m1"}}},
+		{Name: "c", Enabled: &enabled, Models: []ProviderModel{{Name: "m1"}}},
+	}
+	// 用户把 m1 的 Provider 调度顺序调成 b, c, a
+	previous := []ModelRoute{
+		{Name: "m1", Providers: []RouteProvider{{Provider: "b"}, {Provider: "c"}, {Provider: "a"}}},
+	}
+	routes := DeriveRoutes(providers, previous)
+	if len(routes) != 1 || len(routes[0].Providers) != 3 {
+		t.Fatalf("unexpected routes %+v", routes)
+	}
+	if routes[0].Providers[0].Provider != "b" || routes[0].Providers[1].Provider != "c" || routes[0].Providers[2].Provider != "a" {
+		t.Fatalf("provider order not kept: %+v", routes[0].Providers)
+	}
+}

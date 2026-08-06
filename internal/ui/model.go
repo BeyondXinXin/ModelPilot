@@ -93,11 +93,6 @@ func (m *routeTableModel) Value(row, column int) any {
 		return item.Name
 	case 1:
 		return routeDisplay(item)
-	case 2:
-		if item.FallbackEnabled() {
-			return "是"
-		}
-		return "否"
 	default:
 		return ""
 	}
