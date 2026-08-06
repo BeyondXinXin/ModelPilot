@@ -63,6 +63,7 @@ type MainWindow struct {
 	slowEdit        *walk.LineEdit
 	autoStartCheck  *walk.CheckBox
 	configPathLabel *walk.Label
+	configPathFull  string
 
 	tray        *walk.NotifyIcon
 	trayShow    *walk.Action
@@ -349,6 +350,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetSpacing(8)
 	grid.SetColumnStretchFactor(1, 1)
 	grid.SetColumnStretchFactor(3, 1)
+	grid.SetColumnStretchFactor(4, 1)
 	grid.SetColumnStretchFactor(5, 1)
 	basicGroup.SetLayout(grid)
 
@@ -364,6 +366,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(keyText, walk.Rectangle{X: 2, Y: 0, Width: 1, Height: 1})
 	ui.apiKeyEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.apiKeyEdit.SetText(ui.config.APIKey)
+	ui.apiKeyEdit.SetPasswordMode(true)
 	ui.apiKeyEdit.SetToolTipText("客户端连接 /v1 接口需携带 Authorization: Bearer <访问密钥>，留空则不校验")
 	grid.SetRange(ui.apiKeyEdit, walk.Rectangle{X: 3, Y: 0, Width: 1, Height: 1})
 	copyKeyButton, _ := walk.NewPushButton(basicGroup)
@@ -373,12 +376,14 @@ func (ui *MainWindow) buildSettingsPage() error {
 			walk.MsgBox(ui.window, "复制失败", copyErr.Error(), walk.MsgBoxIconError)
 		}
 	})
+	copyKeyButton.SetMinMaxSize(walk.Size{Width: 80, Height: 0}, walk.Size{Width: 80, Height: 0})
 	grid.SetRange(copyKeyButton, walk.Rectangle{X: 4, Y: 0, Width: 1, Height: 1})
 	regenerateButton, _ := walk.NewPushButton(basicGroup)
 	regenerateButton.SetText("重新生成")
 	regenerateButton.Clicked().Attach(func() {
 		ui.apiKeyEdit.SetText(config.NewAPIKey())
 	})
+	regenerateButton.SetMinMaxSize(walk.Size{Width: 80, Height: 0}, walk.Size{Width: 80, Height: 0})
 	grid.SetRange(regenerateButton, walk.Rectangle{X: 5, Y: 0, Width: 1, Height: 1})
 
 	intervalLabel, _ := walk.NewLabel(basicGroup)
@@ -410,13 +415,21 @@ func (ui *MainWindow) buildSettingsPage() error {
 	if enabled, queryErr := winutil.AutoStartEnabled(); queryErr == nil {
 		autoStart.SetChecked(enabled)
 	}
+	autoStart.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
 	grid.SetRange(autoStart, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
 	ui.autoStartCheck = autoStart
+
+	restartButton, _ := walk.NewPushButton(basicGroup)
+	restartButton.SetText("重启服务")
+	restartButton.Clicked().Attach(ui.restartService)
+	restartButton.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
+	grid.SetRange(restartButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
 
 	saveButton, _ := walk.NewPushButton(basicGroup)
 	saveButton.SetText("保存设置")
 	saveButton.Clicked().Attach(ui.saveSettings)
-	grid.SetRange(saveButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
+	saveButton.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
+	grid.SetRange(saveButton, walk.Rectangle{X: 2, Y: 2, Width: 1, Height: 1})
 
 	configDir, _, _ := config.Paths(ui.baseDir)
 	openButton, _ := walk.NewPushButton(basicGroup)
@@ -426,19 +439,17 @@ func (ui *MainWindow) buildSettingsPage() error {
 			walk.MsgBox(ui.window, "打开失败", openErr.Error(), walk.MsgBoxIconError)
 		}
 	})
-	grid.SetRange(openButton, walk.Rectangle{X: 2, Y: 2, Width: 1, Height: 1})
+	openButton.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
+	grid.SetRange(openButton, walk.Rectangle{X: 3, Y: 2, Width: 1, Height: 1})
 
-	restartButton, _ := walk.NewPushButton(basicGroup)
-	restartButton.SetText("重启服务")
-	restartButton.Clicked().Attach(ui.restartService)
-	grid.SetRange(restartButton, walk.Rectangle{X: 3, Y: 2, Width: 1, Height: 1})
-
-	pathText, _ := walk.NewLabel(basicGroup)
-	pathText.SetText("配置文件")
-	grid.SetRange(pathText, walk.Rectangle{X: 0, Y: 3, Width: 1, Height: 1})
+	ui.configPathFull = filepath.Join(configDir, config.FileName)
 	ui.configPathLabel, _ = walk.NewLabel(basicGroup)
-	ui.configPathLabel.SetText(filepath.Join(configDir, config.FileName))
-	grid.SetRange(ui.configPathLabel, walk.Rectangle{X: 1, Y: 3, Width: 5, Height: 1})
+	ui.configPathLabel.SetToolTipText(ui.configPathFull)
+	grid.SetRange(ui.configPathLabel, walk.Rectangle{X: 4, Y: 2, Width: 2, Height: 1})
+	ui.updateConfigPathLabel()
+	ui.window.SizeChanged().Attach(func() {
+		ui.updateConfigPathLabel()
+	})
 
 	// ChatGPT 管理
 	codexGroup, _ := walk.NewGroupBox(page)
@@ -799,6 +810,33 @@ func (ui *MainWindow) applyCodexConfig() {
 			ui.appendCodexLog("已关闭 ChatGPT，写入 %s 模式配置并重新启动", label)
 		})
 	}()
+}
+
+// updateConfigPathLabel 根据窗口宽度更新配置文件路径显示，空间不足时中间省略。
+func (ui *MainWindow) updateConfigPathLabel() {
+	if ui.configPathLabel == nil || ui.configPathFull == "" {
+		return
+	}
+	// 行内固定控件占用：页面边距(20) + 4 个等宽控件(4*96) + 间距(5*8) + label 内边距(16)
+	available := ui.window.ClientBoundsPixels().Width - 20 - 4*96 - 5*8 - 16
+	if available < 50 {
+		available = 50
+	}
+	ui.configPathLabel.SetText(ellipsizeMiddle(ui.configPathFull, available))
+}
+
+// ellipsizeMiddle 按可用像素宽度截断路径，中间用 ... 省略。
+func ellipsizeMiddle(path string, width int) string {
+	// 默认 UI 字体下 ASCII 字符约 7px 宽
+	approx := width / 7
+	if approx <= 0 || len(path) <= approx {
+		return path
+	}
+	half := (approx - 3) / 2
+	if half < 1 {
+		half = 1
+	}
+	return path[:half] + "..." + path[len(path)-half:]
 }
 
 // restartService 重启本地 API 服务（用于端口等修改后手动生效）。
