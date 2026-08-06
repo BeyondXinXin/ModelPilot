@@ -3,6 +3,9 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,9 +21,23 @@ import (
 	"github.com/BeyondXinXin/modelpilot/internal/stats"
 	"github.com/BeyondXinXin/modelpilot/internal/winutil"
 	"github.com/lxn/walk"
+	"github.com/lxn/win"
 )
 
 const WindowTitle = "ModelPilot - AI API 路由中枢"
+
+// 表格弹性列最小宽度：窗口水平缩至最小时仍保证固定列不截断、不出现水平滚动条
+const (
+	minBaseURLWidth  = 120 // 供应商 Base URL 列
+	minScheduleWidth = 200 // 模型 Provider 调度列
+)
+
+// 设置页控件统一固定尺寸：所有按钮等宽、所有输入框等宽（访问密钥为两倍宽）。
+// 控件均固定宽度靠左排列，窗口水平拉伸时仅右侧留白变化（类似 Qt 弹簧效果）。
+const (
+	settingWidth = 110              // 按钮与普通输入框统一宽度
+	keyEditWidth = settingWidth * 2 // 访问密钥输入框宽度
+)
 
 type MainWindow struct {
 	baseDir string
@@ -38,6 +55,10 @@ type MainWindow struct {
 	serviceToggleButton *walk.PushButton
 	statusLight         *walk.CustomWidget
 	lightRunning        bool
+	// 服务状态指示灯位图缓存（按尺寸与颜色复用，避免每次重绘重建）
+	lightBitmap        *walk.Bitmap
+	lightBitmapSize    int
+	lightBitmapRunning bool
 
 	// Provider 页
 	providerTable *walk.TableView
@@ -59,6 +80,8 @@ type MainWindow struct {
 	// 设置页
 	portEdit       *walk.LineEdit
 	apiKeyEdit     *walk.LineEdit
+	apiKeyValue    string // 访问密钥真实值（输入框平时仅展示掩码，点击进入编辑态）
+	apiKeyMasked   bool   // apiKeyEdit 当前是否处于掩码展示状态
 	intervalEdit   *walk.LineEdit
 	timeoutEdit    *walk.LineEdit
 	slowEdit       *walk.LineEdit
@@ -140,8 +163,56 @@ func (ui *MainWindow) build() error {
 			}
 		}
 	}()
+	// 窗口水平尺寸变化时，将多余宽度分配给弹性列（供应商 Base URL / 模型调度）
+	ui.window.SizeChanged().Attach(func() {
+		ui.adjustTableColumns()
+	})
 	ui.refresh()
 	return nil
+}
+
+// adjustTableColumns 将两表多余宽度分配给各自弹性列，消除窗口拉伸时的右侧空白。
+func (ui *MainWindow) adjustTableColumns() {
+	if ui.providerTable != nil {
+		stretchTableColumn(ui.providerTable, 1, minBaseURLWidth)
+	}
+	if ui.routeTable != nil {
+		stretchTableColumn(ui.routeTable, 1, minScheduleWidth)
+	}
+}
+
+// stretchTableColumn 将表格多余水平空间分配给指定列：目标宽度 = 客户区宽度 - 滚动条宽度 - 其余列实际宽度。
+func stretchTableColumn(tv *walk.TableView, index, minWidth int) {
+	cols := tv.Columns()
+	count := cols.Len()
+	if count == 0 || index < 0 || index >= count {
+		return
+	}
+	width := tv.ClientBoundsPixels().Width
+	// 预留垂直滚动条宽度，避免列宽总和超出可视区域而出现水平滚动条
+	width -= int(win.GetSystemMetricsForDpi(win.SM_CXVSCROLL, uint32(tv.DPI())))
+	for i := 0; i < count; i++ {
+		if i != index {
+			width -= cols.At(i).Width()
+		}
+	}
+	if width < minWidth {
+		width = minWidth
+	}
+	setTableColumnWidth(cols.At(index), width)
+}
+
+// setTableColumnWidth 设置列宽。SetWidth 内部以内存缓存值短路，用户拖动列头后缓存不更新，
+// 故先按系统实际宽度校验，若被缓存短路则用 width+1 再 width 两次设置强制生效。
+func setTableColumnWidth(col *walk.TableViewColumn, width int) {
+	if col.Width() == width {
+		return
+	}
+	_ = col.SetWidth(width)
+	if col.Width() != width {
+		_ = col.SetWidth(width + 1)
+		_ = col.SetWidth(width)
+	}
 }
 
 // buildOverviewPage 构建总览页：服务信息、请求统计、Provider 与模型表格。
@@ -300,16 +371,21 @@ func (ui *MainWindow) buildOverviewPage() error {
 	stateText, _ := walk.NewLabel(statsRow)
 	stateText.SetText("服务状态")
 	light, lightErr := walk.NewCustomWidget(statsRow, 0, func(canvas *walk.Canvas, bounds walk.Rectangle) error {
-		color := walk.RGB(225, 45, 45)
-		if ui.lightRunning {
-			color = walk.RGB(40, 190, 40)
+		// 用抗锯齿圆位图绘制，取客户区短边保证正圆并居中，不受控件被拉伸影响
+		size := bounds.Width
+		if bounds.Height < size {
+			size = bounds.Height
 		}
-		brush, brushErr := walk.NewSolidColorBrush(color)
-		if brushErr != nil {
-			return brushErr
+		if size <= 0 {
+			return nil
 		}
-		defer brush.Dispose()
-		return canvas.FillEllipse(brush, bounds)
+		bmp, bmpErr := ui.getLightBitmap(size, ui.lightRunning)
+		if bmpErr != nil {
+			return bmpErr
+		}
+		x := bounds.X + (bounds.Width-size)/2
+		y := bounds.Y + (bounds.Height-size)/2
+		return canvas.DrawImagePixels(bmp, walk.Point{X: x, Y: y})
 	})
 	if lightErr != nil {
 		return lightErr
@@ -351,33 +427,46 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(portLabel, walk.Rectangle{X: 0, Y: 0, Width: 1, Height: 1})
 	ui.portEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.portEdit.SetText(strconv.Itoa(ui.config.Service.Port))
-	ui.portEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	ui.portEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	grid.SetRange(ui.portEdit, walk.Rectangle{X: 1, Y: 0, Width: 1, Height: 1})
 
 	keyText, _ := walk.NewLabel(basicGroup)
 	keyText.SetText("访问密钥")
 	grid.SetRange(keyText, walk.Rectangle{X: 2, Y: 0, Width: 1, Height: 1})
+	ui.apiKeyValue = ui.config.APIKey
 	ui.apiKeyEdit, _ = walk.NewLineEdit(basicGroup)
-	ui.apiKeyEdit.SetText(ui.config.APIKey)
-	ui.apiKeyEdit.SetPasswordMode(true)
-	ui.apiKeyEdit.SetToolTipText("客户端连接 /v1 接口需携带 Authorization: Bearer <访问密钥>，留空则不校验")
-	ui.apiKeyEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	ui.apiKeyEdit.SetText(maskAPIKey(ui.apiKeyValue))
+	ui.apiKeyMasked = true
+	ui.apiKeyEdit.SetToolTipText("客户端连接 /v1 接口需携带 Authorization: Bearer <访问密钥>，留空则不校验；点击输入框可查看并编辑完整密钥")
+	ui.apiKeyEdit.SetMinMaxSize(walk.Size{Width: keyEditWidth, Height: 0}, walk.Size{Width: keyEditWidth, Height: 0})
 	grid.SetRange(ui.apiKeyEdit, walk.Rectangle{X: 3, Y: 0, Width: 1, Height: 1})
+	// 点击输入框进入编辑态（显示完整密钥）；点击输入框外任意区域恢复掩码展示
+	ui.apiKeyEdit.MouseDown().Attach(func(x, y int, button walk.MouseButton) {
+		if button == walk.LeftButton && ui.apiKeyMasked {
+			ui.apiKeyEdit.SetText(ui.apiKeyValue)
+			ui.apiKeyMasked = false
+		}
+	})
+	basicGroup.MouseDown().Attach(func(x, y int, button walk.MouseButton) { ui.maskAPIKeyEdit() })
+	ui.window.MouseDown().Attach(func(x, y int, button walk.MouseButton) { ui.maskAPIKeyEdit() })
 	copyKeyButton, _ := walk.NewPushButton(basicGroup)
 	copyKeyButton.SetText("复制")
 	copyKeyButton.Clicked().Attach(func() {
-		if copyErr := walk.Clipboard().SetText(strings.TrimSpace(ui.apiKeyEdit.Text())); copyErr != nil {
+		ui.maskAPIKeyEdit() // 先同步编辑内容并恢复掩码，再复制真实密钥
+		if copyErr := walk.Clipboard().SetText(strings.TrimSpace(ui.apiKeyValue)); copyErr != nil {
 			walk.MsgBox(ui.window, "复制失败", copyErr.Error(), walk.MsgBoxIconError)
 		}
 	})
-	copyKeyButton.SetMinMaxSize(walk.Size{Width: 80, Height: 0}, walk.Size{Width: 80, Height: 0})
+	copyKeyButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	grid.SetRange(copyKeyButton, walk.Rectangle{X: 4, Y: 0, Width: 1, Height: 1})
 	regenerateButton, _ := walk.NewPushButton(basicGroup)
 	regenerateButton.SetText("重新生成")
 	regenerateButton.Clicked().Attach(func() {
-		ui.apiKeyEdit.SetText(config.NewAPIKey())
+		ui.apiKeyValue = config.NewAPIKey()
+		ui.apiKeyEdit.SetText(maskAPIKey(ui.apiKeyValue))
+		ui.apiKeyMasked = true
 	})
-	regenerateButton.SetMinMaxSize(walk.Size{Width: 80, Height: 0}, walk.Size{Width: 80, Height: 0})
+	regenerateButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	grid.SetRange(regenerateButton, walk.Rectangle{X: 5, Y: 0, Width: 1, Height: 1})
 
 	intervalLabel, _ := walk.NewLabel(basicGroup)
@@ -385,7 +474,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(intervalLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
 	ui.intervalEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.intervalEdit.SetText(strconv.Itoa(ui.config.Health.IntervalSeconds))
-	ui.intervalEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	ui.intervalEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	grid.SetRange(ui.intervalEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
 
 	timeoutLabel, _ := walk.NewLabel(basicGroup)
@@ -393,7 +482,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(timeoutLabel, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
 	ui.timeoutEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.timeoutEdit.SetText(strconv.Itoa(ui.config.Health.TimeoutSeconds))
-	ui.timeoutEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	ui.timeoutEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	grid.SetRange(ui.timeoutEdit, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
 
 	slowLabel, _ := walk.NewLabel(basicGroup)
@@ -401,7 +490,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(slowLabel, walk.Rectangle{X: 4, Y: 1, Width: 1, Height: 1})
 	ui.slowEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.slowEdit.SetText(strconv.Itoa(ui.config.Health.SlowThresholdMs))
-	ui.slowEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	ui.slowEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	grid.SetRange(ui.slowEdit, walk.Rectangle{X: 5, Y: 1, Width: 1, Height: 1})
 
 	// 操作行：四个控件等宽，放入独立 HBox 避免被 grid 的 stretch 列拉伸
@@ -420,18 +509,18 @@ func (ui *MainWindow) buildSettingsPage() error {
 	if enabled, queryErr := winutil.AutoStartEnabled(); queryErr == nil {
 		autoStart.SetChecked(enabled)
 	}
-	autoStart.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	autoStart.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	ui.autoStartCheck = autoStart
 
 	restartButton, _ := walk.NewPushButton(buttonRow)
 	restartButton.SetText("重启服务")
 	restartButton.Clicked().Attach(ui.restartService)
-	restartButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	restartButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 
 	saveButton, _ := walk.NewPushButton(buttonRow)
 	saveButton.SetText("保存设置")
 	saveButton.Clicked().Attach(ui.saveSettings)
-	saveButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	saveButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 
 	configDir, _, _ := config.Paths(ui.baseDir)
 	openButton, _ := walk.NewPushButton(buttonRow)
@@ -441,7 +530,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 			walk.MsgBox(ui.window, "打开失败", openErr.Error(), walk.MsgBoxIconError)
 		}
 	})
-	openButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	openButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 
 	// ChatGPT 管理
 	codexGroup, _ := walk.NewGroupBox(page)
@@ -468,16 +557,18 @@ func (ui *MainWindow) buildSettingsPage() error {
 	cgGrid.SetRange(pathLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
 	ui.codexPathEdit, _ = walk.NewLineEdit(codexGroup)
 	ui.codexPathEdit.SetToolTipText("ChatGPT 可执行文件路径，可手动修改；留空则自动探测")
-	ui.codexPathEdit.SetMinMaxSize(walk.Size{Width: 280, Height: 0}, walk.Size{Width: 280, Height: 0})
+	ui.codexPathEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	cgGrid.SetRange(ui.codexPathEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
 	chooseButton, _ := walk.NewPushButton(codexGroup)
 	chooseButton.SetText("选择")
 	chooseButton.SetToolTipText("打开文件对话框手动选择 ChatGPT 可执行文件")
 	chooseButton.Clicked().Attach(ui.chooseCodexPath)
+	chooseButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	cgGrid.SetRange(chooseButton, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
 	detectButton, _ := walk.NewPushButton(codexGroup)
 	detectButton.SetText("自动探测")
 	detectButton.Clicked().Attach(ui.detectCodexPath)
+	detectButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	cgGrid.SetRange(detectButton, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
 	ui.codexDetectButton = detectButton
 
@@ -485,7 +576,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	writeButton.SetText("写入配置")
 	writeButton.SetToolTipText("将所选模式写入 ChatGPT 配置文件（不重启）")
 	writeButton.Clicked().Attach(ui.writeCodexConfig)
-	writeButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	writeButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	cgGrid.SetRange(writeButton, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
 	ui.codexWriteButton = writeButton
 
@@ -493,7 +584,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	restartCodexButton.SetText("重启 ChatGPT")
 	restartCodexButton.SetToolTipText("按当前配置关闭并重新启动 ChatGPT（不写入配置）")
 	restartCodexButton.Clicked().Attach(ui.restartCodex)
-	restartCodexButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	restartCodexButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	cgGrid.SetRange(restartCodexButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
 	ui.codexRestartButton = restartCodexButton
 
@@ -538,6 +629,8 @@ func (ui *MainWindow) buildTray() error {
 
 func (ui *MainWindow) Run() int {
 	ui.window.Show()
+	// 首次布局完成后初始化弹性列宽（窗口创建时的 WM_SIZE 早于事件挂载，不会触发回调）
+	ui.adjustTableColumns()
 	code := ui.window.Run()
 	if ui.unsubHealth != nil {
 		ui.unsubHealth()
@@ -895,6 +988,27 @@ func (ui *MainWindow) applyConfig() error {
 	return nil
 }
 
+// maskAPIKey 将访问密钥掩码为「前5位 + **** + 后5位」形式用于展示；空值原样返回。
+func maskAPIKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	if len(key) <= 10 {
+		return "****"
+	}
+	return key[:5] + "****" + key[len(key)-5:]
+}
+
+// maskAPIKeyEdit 若密钥输入框处于编辑态（显示完整密钥），先同步真实值再恢复掩码展示。
+func (ui *MainWindow) maskAPIKeyEdit() {
+	if ui.apiKeyMasked {
+		return
+	}
+	ui.apiKeyValue = ui.apiKeyEdit.Text()
+	ui.apiKeyEdit.SetText(maskAPIKey(ui.apiKeyValue))
+	ui.apiKeyMasked = true
+}
+
 func (ui *MainWindow) saveSettings() {
 	port, parseErr := strconv.Atoi(strings.TrimSpace(ui.portEdit.Text()))
 	if parseErr != nil || port < 1 || port > 65535 {
@@ -904,9 +1018,10 @@ func (ui *MainWindow) saveSettings() {
 	interval, _ := strconv.Atoi(strings.TrimSpace(ui.intervalEdit.Text()))
 	timeout, _ := strconv.Atoi(strings.TrimSpace(ui.timeoutEdit.Text()))
 	slow, _ := strconv.Atoi(strings.TrimSpace(ui.slowEdit.Text()))
+	ui.maskAPIKeyEdit() // 若正在编辑密钥，先同步真实值并恢复掩码展示
 	previous := ui.config
 	ui.config.Service.Port = port
-	ui.config.APIKey = strings.TrimSpace(ui.apiKeyEdit.Text())
+	ui.config.APIKey = strings.TrimSpace(ui.apiKeyValue)
 	if interval > 0 {
 		ui.config.Health.IntervalSeconds = interval
 	}
@@ -986,6 +1101,77 @@ func (ui *MainWindow) exit() {
 	ui.window.Close()
 	// 双保险：即使窗口关闭流程被取消，也强制退出消息循环
 	walk.App().Exit(0)
+}
+
+// getLightBitmap 返回服务状态指示灯位图，按尺寸与颜色缓存复用。
+func (ui *MainWindow) getLightBitmap(size int, running bool) (*walk.Bitmap, error) {
+	if ui.lightBitmap != nil && ui.lightBitmapSize == size && ui.lightBitmapRunning == running {
+		return ui.lightBitmap, nil
+	}
+	if ui.lightBitmap != nil {
+		ui.lightBitmap.Dispose()
+		ui.lightBitmap = nil
+	}
+	bmp, err := makeLightBitmap(size, running)
+	if err != nil {
+		return nil, err
+	}
+	ui.lightBitmap = bmp
+	ui.lightBitmapSize = size
+	ui.lightBitmapRunning = running
+	return bmp, nil
+}
+
+// makeLightBitmap 生成抗锯齿圆点位图（size 为物理像素边长）。
+// 采用 4x 超采样 + 盒式滤波缩小，替代 GDI 的 Ellipse 绘制（无抗锯齿且会被控件拉伸变形）；
+// 像素为预乘 alpha（AlphaBlend AC_SRC_ALPHA 要求），边缘平滑无马赛克。
+func makeLightBitmap(size int, running bool) (*walk.Bitmap, error) {
+	const sample = 4
+	big := image.NewRGBA(image.Rect(0, 0, size*sample, size*sample))
+	center := float64(size*sample-1) / 2
+	radius := float64(size)*float64(sample)/2 - float64(sample)*0.35
+	cr, cg, cb := 225.0, 45.0, 45.0
+	if running {
+		cr, cg, cb = 40.0, 190.0, 40.0
+	}
+	for y := 0; y < size*sample; y++ {
+		for x := 0; x < size*sample; x++ {
+			dx := float64(x) - center
+			dy := float64(y) - center
+			d := math.Sqrt(dx*dx + dy*dy)
+			a := radius - d + 0.5
+			if a < 0 {
+				a = 0
+			} else if a > 1 {
+				a = 1
+			}
+			// 预乘 alpha：颜色乘以覆盖率，避免边缘出现黑边
+			big.SetRGBA(x, y, color.RGBA{
+				R: uint8(cr*a + 0.5),
+				G: uint8(cg*a + 0.5),
+				B: uint8(cb*a + 0.5),
+				A: uint8(a*255 + 0.5),
+			})
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, size, size))
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			var r, g, b, a int
+			for sy := 0; sy < sample; sy++ {
+				for sx := 0; sx < sample; sx++ {
+					p := big.RGBAAt(x*sample+sx, y*sample+sy)
+					r += int(p.R)
+					g += int(p.G)
+					b += int(p.B)
+					a += int(p.A)
+				}
+			}
+			n := sample * sample
+			dst.SetRGBA(x, y, color.RGBA{R: uint8(r / n), G: uint8(g / n), B: uint8(b / n), A: uint8(a / n)})
+		}
+	}
+	return walk.NewBitmapFromImageForDPI(dst, 96)
 }
 
 func EnsureResourceIcon(baseDir string, data []byte) error {
