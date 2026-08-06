@@ -62,8 +62,6 @@ type MainWindow struct {
 	timeoutEdit     *walk.LineEdit
 	slowEdit        *walk.LineEdit
 	autoStartCheck  *walk.CheckBox
-	configPathLabel *walk.Label
-	configPathFull  string
 
 	tray        *walk.NotifyIcon
 	trayShow    *walk.Action
@@ -354,7 +352,6 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetSpacing(8)
 	grid.SetColumnStretchFactor(1, 1)
 	grid.SetColumnStretchFactor(3, 1)
-	grid.SetColumnStretchFactor(4, 1)
 	grid.SetColumnStretchFactor(5, 1)
 	basicGroup.SetLayout(grid)
 
@@ -411,7 +408,15 @@ func (ui *MainWindow) buildSettingsPage() error {
 	ui.slowEdit.SetText(strconv.Itoa(ui.config.Health.SlowThresholdMs))
 	grid.SetRange(ui.slowEdit, walk.Rectangle{X: 5, Y: 1, Width: 1, Height: 1})
 
-	autoStart, err := walk.NewCheckBox(basicGroup)
+	// 操作行：四个控件等宽，放入独立 HBox 避免被 grid 的 stretch 列拉伸
+	buttonRow, _ := walk.NewComposite(basicGroup)
+	buttonRowLayout := walk.NewHBoxLayout()
+	buttonRowLayout.SetMargins(walk.Margins{})
+	buttonRowLayout.SetSpacing(8)
+	buttonRow.SetLayout(buttonRowLayout)
+	grid.SetRange(buttonRow, walk.Rectangle{X: 0, Y: 2, Width: 6, Height: 1})
+
+	autoStart, err := walk.NewCheckBox(buttonRow)
 	if err != nil {
 		return err
 	}
@@ -420,23 +425,20 @@ func (ui *MainWindow) buildSettingsPage() error {
 		autoStart.SetChecked(enabled)
 	}
 	autoStart.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
-	grid.SetRange(autoStart, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
 	ui.autoStartCheck = autoStart
 
-	restartButton, _ := walk.NewPushButton(basicGroup)
+	restartButton, _ := walk.NewPushButton(buttonRow)
 	restartButton.SetText("重启服务")
 	restartButton.Clicked().Attach(ui.restartService)
 	restartButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
-	grid.SetRange(restartButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
 
-	saveButton, _ := walk.NewPushButton(basicGroup)
+	saveButton, _ := walk.NewPushButton(buttonRow)
 	saveButton.SetText("保存设置")
 	saveButton.Clicked().Attach(ui.saveSettings)
 	saveButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
-	grid.SetRange(saveButton, walk.Rectangle{X: 2, Y: 2, Width: 1, Height: 1})
 
 	configDir, _, _ := config.Paths(ui.baseDir)
-	openButton, _ := walk.NewPushButton(basicGroup)
+	openButton, _ := walk.NewPushButton(buttonRow)
 	openButton.SetText("打开配置目录")
 	openButton.Clicked().Attach(func() {
 		if openErr := winutil.Open(configDir); openErr != nil {
@@ -444,16 +446,6 @@ func (ui *MainWindow) buildSettingsPage() error {
 		}
 	})
 	openButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
-	grid.SetRange(openButton, walk.Rectangle{X: 3, Y: 2, Width: 1, Height: 1})
-
-	ui.configPathFull = filepath.Join(configDir, config.FileName)
-	ui.configPathLabel, _ = walk.NewLabel(basicGroup)
-	ui.configPathLabel.SetToolTipText(ui.configPathFull)
-	grid.SetRange(ui.configPathLabel, walk.Rectangle{X: 4, Y: 2, Width: 2, Height: 1})
-	ui.updateConfigPathLabel()
-	ui.window.SizeChanged().Attach(func() {
-		ui.updateConfigPathLabel()
-	})
 
 	// ChatGPT 管理
 	codexGroup, _ := walk.NewGroupBox(page)
@@ -815,33 +807,6 @@ func (ui *MainWindow) applyCodexConfig() {
 			ui.appendCodexLog("已关闭 ChatGPT，写入 %s 模式配置并重新启动", label)
 		})
 	}()
-}
-
-// updateConfigPathLabel 根据窗口宽度更新配置文件路径显示，空间不足时中间省略。
-func (ui *MainWindow) updateConfigPathLabel() {
-	if ui.configPathLabel == nil || ui.configPathFull == "" {
-		return
-	}
-	// 行内固定控件占用：页面边距(20) + 4 个等宽控件(4*96) + 间距(5*8) + label 内边距(16)
-	available := ui.window.ClientBoundsPixels().Width - 20 - 4*96 - 5*8 - 16
-	if available < 50 {
-		available = 50
-	}
-	ui.configPathLabel.SetText(ellipsizeMiddle(ui.configPathFull, available))
-}
-
-// ellipsizeMiddle 按可用像素宽度截断路径，中间用 ... 省略。
-func ellipsizeMiddle(path string, width int) string {
-	// 默认 UI 字体下 ASCII 字符约 7px 宽
-	approx := width / 7
-	if approx <= 0 || len(path) <= approx {
-		return path
-	}
-	half := (approx - 3) / 2
-	if half < 1 {
-		half = 1
-	}
-	return path[:half] + "..." + path[len(path)-half:]
 }
 
 // restartService 重启本地 API 服务（用于端口等修改后手动生效）。
