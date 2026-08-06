@@ -414,42 +414,63 @@ func (ui *MainWindow) buildSettingsPage() error {
 	layout.SetSpacing(8)
 	page.SetLayout(layout)
 
-	// 基本设置
+	// 基本设置：控件统一固定宽度（按钮/输入框 110px、密钥框 220px），行内间距统一 8px，
+	// 行尾 spacer 吸收窗口拉伸余量——窗口缩放仅影响行尾留白，控件宽度与位置恒定
 	basicGroup, _ := walk.NewGroupBox(page)
 	basicGroup.SetTitle("基本设置")
-	grid := walk.NewGridLayout()
-	grid.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
-	grid.SetSpacing(8)
-	basicGroup.SetLayout(grid)
+	basicLayout := walk.NewVBoxLayout()
+	basicLayout.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
+	basicLayout.SetSpacing(8)
+	basicGroup.SetLayout(basicLayout)
 
-	portLabel, _ := walk.NewLabel(basicGroup)
-	portLabel.SetText("服务端口")
-	grid.SetRange(portLabel, walk.Rectangle{X: 0, Y: 0, Width: 1, Height: 1})
-	ui.portEdit, _ = walk.NewLineEdit(basicGroup)
+	// 标签统一固定为最宽文本的宽度，保证各行输入框左对齐
+	labels := make([]*walk.Label, 0, 6)
+	addLabel := func(parent walk.Container, text string) *walk.Label {
+		label, _ := walk.NewLabel(parent)
+		_ = label.SetText(text)
+		labels = append(labels, label)
+		return label
+	}
+	fixLabelWidths := func() {
+		maxWidth := 0
+		for _, label := range labels {
+			if w := walk.SizeTo96DPI(label.SizeHint(), label.DPI()).Width; w > maxWidth {
+				maxWidth = w
+			}
+		}
+		for _, label := range labels {
+			_ = label.SetMinMaxSize(walk.Size{Width: maxWidth, Height: 0}, walk.Size{Width: maxWidth, Height: 0})
+		}
+	}
+
+	// 第 1 行：服务端口、访问密钥、复制、重新生成
+	row1, _ := walk.NewComposite(basicGroup)
+	row1Layout := walk.NewHBoxLayout()
+	row1Layout.SetMargins(walk.Margins{})
+	row1Layout.SetSpacing(8)
+	row1.SetLayout(row1Layout)
+	addLabel(row1, "服务端口")
+	ui.portEdit, _ = walk.NewLineEdit(row1)
 	ui.portEdit.SetText(strconv.Itoa(ui.config.Service.Port))
 	ui.portEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	grid.SetRange(ui.portEdit, walk.Rectangle{X: 1, Y: 0, Width: 1, Height: 1})
 
-	keyText, _ := walk.NewLabel(basicGroup)
-	keyText.SetText("访问密钥")
-	grid.SetRange(keyText, walk.Rectangle{X: 2, Y: 0, Width: 1, Height: 1})
+	addLabel(row1, "访问密钥")
 	ui.apiKeyValue = ui.config.APIKey
-	ui.apiKeyEdit, _ = walk.NewLineEdit(basicGroup)
+	ui.apiKeyEdit, _ = walk.NewLineEdit(row1)
 	ui.apiKeyEdit.SetText(maskAPIKey(ui.apiKeyValue))
 	ui.apiKeyMasked = true
 	ui.apiKeyEdit.SetToolTipText("客户端连接 /v1 接口需携带 Authorization: Bearer <访问密钥>，留空则不校验；点击输入框可查看并编辑完整密钥")
 	ui.apiKeyEdit.SetMinMaxSize(walk.Size{Width: keyEditWidth, Height: 0}, walk.Size{Width: keyEditWidth, Height: 0})
-	grid.SetRange(ui.apiKeyEdit, walk.Rectangle{X: 3, Y: 0, Width: 1, Height: 1})
-	// 点击输入框进入编辑态（显示完整密钥）；点击输入框外任意区域恢复掩码展示
+	// 点击输入框进入编辑态（显示完整密钥）；输入框失去焦点（点击框外任意区域/切换页签/按回车）自动恢复掩码展示。
+	// 注意：walk 鼠标事件不冒泡，不能用 MouseDown 监听父容器/窗口来恢复掩码（点击子控件时不会触发）。
 	ui.apiKeyEdit.MouseDown().Attach(func(x, y int, button walk.MouseButton) {
 		if button == walk.LeftButton && ui.apiKeyMasked {
 			ui.apiKeyEdit.SetText(ui.apiKeyValue)
 			ui.apiKeyMasked = false
 		}
 	})
-	basicGroup.MouseDown().Attach(func(x, y int, button walk.MouseButton) { ui.maskAPIKeyEdit() })
-	ui.window.MouseDown().Attach(func(x, y int, button walk.MouseButton) { ui.maskAPIKeyEdit() })
-	copyKeyButton, _ := walk.NewPushButton(basicGroup)
+	ui.apiKeyEdit.EditingFinished().Attach(func() { ui.maskAPIKeyEdit() })
+	copyKeyButton, _ := walk.NewPushButton(row1)
 	copyKeyButton.SetText("复制")
 	copyKeyButton.Clicked().Attach(func() {
 		ui.maskAPIKeyEdit() // 先同步编辑内容并恢复掩码，再复制真实密钥
@@ -458,8 +479,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 		}
 	})
 	copyKeyButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	grid.SetRange(copyKeyButton, walk.Rectangle{X: 4, Y: 0, Width: 1, Height: 1})
-	regenerateButton, _ := walk.NewPushButton(basicGroup)
+	regenerateButton, _ := walk.NewPushButton(row1)
 	regenerateButton.SetText("重新生成")
 	regenerateButton.Clicked().Attach(func() {
 		ui.apiKeyValue = config.NewAPIKey()
@@ -467,41 +487,35 @@ func (ui *MainWindow) buildSettingsPage() error {
 		ui.apiKeyMasked = true
 	})
 	regenerateButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	grid.SetRange(regenerateButton, walk.Rectangle{X: 5, Y: 0, Width: 1, Height: 1})
+	_, _ = walk.NewHSpacer(row1)
 
-	intervalLabel, _ := walk.NewLabel(basicGroup)
-	intervalLabel.SetText("健康检测间隔（秒）")
-	grid.SetRange(intervalLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
-	ui.intervalEdit, _ = walk.NewLineEdit(basicGroup)
+	// 第 2 行：健康检测间隔、检测超时、慢阈值
+	row2, _ := walk.NewComposite(basicGroup)
+	row2Layout := walk.NewHBoxLayout()
+	row2Layout.SetMargins(walk.Margins{})
+	row2Layout.SetSpacing(8)
+	row2.SetLayout(row2Layout)
+	addLabel(row2, "健康检测间隔（秒）")
+	ui.intervalEdit, _ = walk.NewLineEdit(row2)
 	ui.intervalEdit.SetText(strconv.Itoa(ui.config.Health.IntervalSeconds))
 	ui.intervalEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	grid.SetRange(ui.intervalEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
-
-	timeoutLabel, _ := walk.NewLabel(basicGroup)
-	timeoutLabel.SetText("检测超时（秒）")
-	grid.SetRange(timeoutLabel, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
-	ui.timeoutEdit, _ = walk.NewLineEdit(basicGroup)
+	addLabel(row2, "检测超时（秒）")
+	ui.timeoutEdit, _ = walk.NewLineEdit(row2)
 	ui.timeoutEdit.SetText(strconv.Itoa(ui.config.Health.TimeoutSeconds))
 	ui.timeoutEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	grid.SetRange(ui.timeoutEdit, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
-
-	slowLabel, _ := walk.NewLabel(basicGroup)
-	slowLabel.SetText("慢阈值（毫秒）")
-	grid.SetRange(slowLabel, walk.Rectangle{X: 4, Y: 1, Width: 1, Height: 1})
-	ui.slowEdit, _ = walk.NewLineEdit(basicGroup)
+	addLabel(row2, "慢阈值（毫秒）")
+	ui.slowEdit, _ = walk.NewLineEdit(row2)
 	ui.slowEdit.SetText(strconv.Itoa(ui.config.Health.SlowThresholdMs))
 	ui.slowEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	grid.SetRange(ui.slowEdit, walk.Rectangle{X: 5, Y: 1, Width: 1, Height: 1})
+	_, _ = walk.NewHSpacer(row2)
 
-	// 操作行：四个控件等宽，放入独立 HBox 避免被 grid 的 stretch 列拉伸
-	buttonRow, _ := walk.NewComposite(basicGroup)
-	buttonRowLayout := walk.NewHBoxLayout()
-	buttonRowLayout.SetMargins(walk.Margins{})
-	buttonRowLayout.SetSpacing(4)
-	buttonRow.SetLayout(buttonRowLayout)
-	grid.SetRange(buttonRow, walk.Rectangle{X: 0, Y: 2, Width: 6, Height: 1})
-
-	autoStart, err := walk.NewCheckBox(buttonRow)
+	// 第 3 行：开机自动启动、重启服务、保存设置、打开配置目录（行内间距与其他行一致）
+	row3, _ := walk.NewComposite(basicGroup)
+	row3Layout := walk.NewHBoxLayout()
+	row3Layout.SetMargins(walk.Margins{})
+	row3Layout.SetSpacing(8)
+	row3.SetLayout(row3Layout)
+	autoStart, err := walk.NewCheckBox(row3)
 	if err != nil {
 		return err
 	}
@@ -509,21 +523,20 @@ func (ui *MainWindow) buildSettingsPage() error {
 	if enabled, queryErr := winutil.AutoStartEnabled(); queryErr == nil {
 		autoStart.SetChecked(enabled)
 	}
-	autoStart.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 	ui.autoStartCheck = autoStart
 
-	restartButton, _ := walk.NewPushButton(buttonRow)
+	restartButton, _ := walk.NewPushButton(row3)
 	restartButton.SetText("重启服务")
 	restartButton.Clicked().Attach(ui.restartService)
 	restartButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 
-	saveButton, _ := walk.NewPushButton(buttonRow)
+	saveButton, _ := walk.NewPushButton(row3)
 	saveButton.SetText("保存设置")
 	saveButton.Clicked().Attach(ui.saveSettings)
 	saveButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
 
 	configDir, _, _ := config.Paths(ui.baseDir)
-	openButton, _ := walk.NewPushButton(buttonRow)
+	openButton, _ := walk.NewPushButton(row3)
 	openButton.SetText("打开配置目录")
 	openButton.Clicked().Attach(func() {
 		if openErr := winutil.Open(configDir); openErr != nil {
@@ -531,62 +544,77 @@ func (ui *MainWindow) buildSettingsPage() error {
 		}
 	})
 	openButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
+	_, _ = walk.NewHSpacer(row3)
+	fixLabelWidths()
 
-	// ChatGPT 管理
+	// ChatGPT 管理：与基本设置相同的行 HBox 布局规范
 	codexGroup, _ := walk.NewGroupBox(page)
 	codexGroup.SetTitle("ChatGPT 管理")
-	cgGrid := walk.NewGridLayout()
-	cgGrid.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
-	cgGrid.SetSpacing(8)
-	codexGroup.SetLayout(cgGrid)
+	codexLayout := walk.NewVBoxLayout()
+	codexLayout.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
+	codexLayout.SetSpacing(8)
+	codexGroup.SetLayout(codexLayout)
 
-	officialRadio, _ := walk.NewRadioButton(codexGroup)
+	// 第 1 行：模式单选
+	codexRow1, _ := walk.NewComposite(codexGroup)
+	codexRow1Layout := walk.NewHBoxLayout()
+	codexRow1Layout.SetMargins(walk.Margins{})
+	codexRow1Layout.SetSpacing(8)
+	codexRow1.SetLayout(codexRow1Layout)
+	officialRadio, _ := walk.NewRadioButton(codexRow1)
 	officialRadio.SetText("官方")
 	officialRadio.SetToolTipText("使用 OpenAI 账号直连")
-	cgGrid.SetRange(officialRadio, walk.Rectangle{X: 0, Y: 0, Width: 1, Height: 1})
 	ui.codexOfficialRadio = officialRadio
-
-	modelPilotRadio, _ := walk.NewRadioButton(codexGroup)
+	modelPilotRadio, _ := walk.NewRadioButton(codexRow1)
 	modelPilotRadio.SetText("ModelPilot")
 	modelPilotRadio.SetToolTipText("通过本地网关转发")
-	cgGrid.SetRange(modelPilotRadio, walk.Rectangle{X: 1, Y: 0, Width: 1, Height: 1})
 	ui.codexModelPilotRadio = modelPilotRadio
+	_, _ = walk.NewHSpacer(codexRow1)
 
-	pathLabel, _ := walk.NewLabel(codexGroup)
+	// 第 2 行：ChatGPT 路径、选择、自动探测
+	codexRow2, _ := walk.NewComposite(codexGroup)
+	codexRow2Layout := walk.NewHBoxLayout()
+	codexRow2Layout.SetMargins(walk.Margins{})
+	codexRow2Layout.SetSpacing(8)
+	codexRow2.SetLayout(codexRow2Layout)
+	pathLabel, _ := walk.NewLabel(codexRow2)
 	pathLabel.SetText("ChatGPT 路径")
-	cgGrid.SetRange(pathLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
-	ui.codexPathEdit, _ = walk.NewLineEdit(codexGroup)
+	pathWidth := walk.SizeTo96DPI(pathLabel.SizeHint(), pathLabel.DPI()).Width
+	_ = pathLabel.SetMinMaxSize(walk.Size{Width: pathWidth, Height: 0}, walk.Size{Width: pathWidth, Height: 0})
+	ui.codexPathEdit, _ = walk.NewLineEdit(codexRow2)
 	ui.codexPathEdit.SetToolTipText("ChatGPT 可执行文件路径，可手动修改；留空则自动探测")
 	ui.codexPathEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	cgGrid.SetRange(ui.codexPathEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
-	chooseButton, _ := walk.NewPushButton(codexGroup)
+	chooseButton, _ := walk.NewPushButton(codexRow2)
 	chooseButton.SetText("选择")
 	chooseButton.SetToolTipText("打开文件对话框手动选择 ChatGPT 可执行文件")
 	chooseButton.Clicked().Attach(ui.chooseCodexPath)
 	chooseButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	cgGrid.SetRange(chooseButton, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
-	detectButton, _ := walk.NewPushButton(codexGroup)
+	detectButton, _ := walk.NewPushButton(codexRow2)
 	detectButton.SetText("自动探测")
 	detectButton.Clicked().Attach(ui.detectCodexPath)
 	detectButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	cgGrid.SetRange(detectButton, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
 	ui.codexDetectButton = detectButton
+	_, _ = walk.NewHSpacer(codexRow2)
 
-	writeButton, _ := walk.NewPushButton(codexGroup)
+	// 第 3 行：写入配置、重启 ChatGPT
+	codexRow3, _ := walk.NewComposite(codexGroup)
+	codexRow3Layout := walk.NewHBoxLayout()
+	codexRow3Layout.SetMargins(walk.Margins{})
+	codexRow3Layout.SetSpacing(8)
+	codexRow3.SetLayout(codexRow3Layout)
+	writeButton, _ := walk.NewPushButton(codexRow3)
 	writeButton.SetText("写入配置")
 	writeButton.SetToolTipText("将所选模式写入 ChatGPT 配置文件（不重启）")
 	writeButton.Clicked().Attach(ui.writeCodexConfig)
 	writeButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	cgGrid.SetRange(writeButton, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
 	ui.codexWriteButton = writeButton
-
-	restartCodexButton, _ := walk.NewPushButton(codexGroup)
+	restartCodexButton, _ := walk.NewPushButton(codexRow3)
 	restartCodexButton.SetText("重启 ChatGPT")
 	restartCodexButton.SetToolTipText("按当前配置关闭并重新启动 ChatGPT（不写入配置）")
 	restartCodexButton.Clicked().Attach(ui.restartCodex)
 	restartCodexButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	cgGrid.SetRange(restartCodexButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
 	ui.codexRestartButton = restartCodexButton
+	_, _ = walk.NewHSpacer(codexRow3)
 
 	// 操作日志
 	logLabel, _ := walk.NewLabel(page)
