@@ -419,20 +419,20 @@ func (ui *MainWindow) buildSettingsPage() error {
 	if enabled, queryErr := winutil.AutoStartEnabled(); queryErr == nil {
 		autoStart.SetChecked(enabled)
 	}
-	autoStart.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
+	autoStart.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(autoStart, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
 	ui.autoStartCheck = autoStart
 
 	restartButton, _ := walk.NewPushButton(basicGroup)
 	restartButton.SetText("重启服务")
 	restartButton.Clicked().Attach(ui.restartService)
-	restartButton.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
+	restartButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(restartButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
 
 	saveButton, _ := walk.NewPushButton(basicGroup)
 	saveButton.SetText("保存设置")
 	saveButton.Clicked().Attach(ui.saveSettings)
-	saveButton.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
+	saveButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(saveButton, walk.Rectangle{X: 2, Y: 2, Width: 1, Height: 1})
 
 	configDir, _, _ := config.Paths(ui.baseDir)
@@ -443,7 +443,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 			walk.MsgBox(ui.window, "打开失败", openErr.Error(), walk.MsgBoxIconError)
 		}
 	})
-	openButton.SetMinMaxSize(walk.Size{Width: 96, Height: 0}, walk.Size{Width: 96, Height: 0})
+	openButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(openButton, walk.Rectangle{X: 3, Y: 2, Width: 1, Height: 1})
 
 	ui.configPathFull = filepath.Join(configDir, config.FileName)
