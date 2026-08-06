@@ -160,8 +160,8 @@ func (ui *MainWindow) buildOverviewPage() error {
 
 	// 服务信息行（顶部）
 	serviceRow, _ := walk.NewComposite(page)
-	// 顶行固定内容高度，剩余空间全部给中间的 Splitter
-	layout.SetStretchFactor(serviceRow, 0)
+	// 顶行固定内容高度（最大 40 逻辑像素），剩余空间全部给中间的 Splitter
+	serviceRow.SetMinMaxSize(walk.Size{}, walk.Size{Width: 0, Height: 40})
 	serviceLayout := walk.NewHBoxLayout()
 	serviceLayout.SetMargins(walk.Margins{})
 	serviceLayout.SetSpacing(6)
@@ -289,8 +289,8 @@ func (ui *MainWindow) buildOverviewPage() error {
 
 	// 底部状态行：重置统计在最前，右侧为服务状态红绿灯与启动/停止切换按钮
 	statsRow, _ := walk.NewComposite(page)
-	// 底行固定内容高度，剩余空间全部给中间的 Splitter
-	layout.SetStretchFactor(statsRow, 0)
+	// 底行固定内容高度（最大 40 逻辑像素，与顶部行等高），不随窗口尺寸拉伸
+	statsRow.SetMinMaxSize(walk.Size{}, walk.Size{Width: 0, Height: 40})
 	statsLayout := walk.NewHBoxLayout()
 	statsLayout.SetMargins(walk.Margins{})
 	statsLayout.SetSpacing(6)
