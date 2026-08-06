@@ -50,18 +50,19 @@ type MainWindow struct {
 	// Codex 页
 	codexOfficialRadio   *walk.RadioButton
 	codexModelPilotRadio *walk.RadioButton
-	codexApplyButton     *walk.PushButton
+	codexWriteButton     *walk.PushButton
+	codexRestartButton   *walk.PushButton
 	codexLogEdit         *walk.TextEdit
 	codexPathEdit        *walk.LineEdit
 	codexDetectButton    *walk.PushButton
 
 	// 设置页
-	portEdit        *walk.LineEdit
-	apiKeyEdit      *walk.LineEdit
-	intervalEdit    *walk.LineEdit
-	timeoutEdit     *walk.LineEdit
-	slowEdit        *walk.LineEdit
-	autoStartCheck  *walk.CheckBox
+	portEdit       *walk.LineEdit
+	apiKeyEdit     *walk.LineEdit
+	intervalEdit   *walk.LineEdit
+	timeoutEdit    *walk.LineEdit
+	slowEdit       *walk.LineEdit
+	autoStartCheck *walk.CheckBox
 
 	tray        *walk.NotifyIcon
 	trayShow    *walk.Action
@@ -203,8 +204,6 @@ func (ui *MainWindow) buildOverviewPage() error {
 	ui.addButton(providerToolbar, "编辑", ui.editSelectedProvider)
 	ui.addButton(providerToolbar, "删除", ui.deleteSelectedProvider)
 	_, _ = walk.NewHSpacer(providerToolbar)
-	providerTitle, _ := walk.NewLabel(providerToolbar)
-	providerTitle.SetText("供应商（激活的模型会出现在下方模型列表）")
 	providerTable, err := walk.NewTableView(providerGroup)
 	if err != nil {
 		return err
@@ -236,14 +235,6 @@ func (ui *MainWindow) buildOverviewPage() error {
 	routeGroupLayout.SetMargins(walk.Margins{HNear: 8, VNear: 6, HFar: 8, VFar: 6})
 	routeGroupLayout.SetSpacing(6)
 	routeGroup.SetLayout(routeGroupLayout)
-	routeToolbar, _ := walk.NewComposite(routeGroup)
-	routeToolbarLayout := walk.NewHBoxLayout()
-	routeToolbarLayout.SetMargins(walk.Margins{})
-	routeToolbarLayout.SetSpacing(6)
-	routeToolbar.SetLayout(routeToolbarLayout)
-	_, _ = walk.NewHSpacer(routeToolbar)
-	routeTitle, _ := walk.NewLabel(routeToolbar)
-	routeTitle.SetText("拖动调整模型顺序（ChatGPT 展示顺序），双击设置 Provider 调度")
 	routeTable, err := walk.NewTableView(routeGroup)
 	if err != nil {
 		return err
@@ -353,9 +344,6 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid := walk.NewGridLayout()
 	grid.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
 	grid.SetSpacing(8)
-	grid.SetColumnStretchFactor(1, 1)
-	grid.SetColumnStretchFactor(3, 1)
-	grid.SetColumnStretchFactor(5, 1)
 	basicGroup.SetLayout(grid)
 
 	portLabel, _ := walk.NewLabel(basicGroup)
@@ -363,6 +351,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(portLabel, walk.Rectangle{X: 0, Y: 0, Width: 1, Height: 1})
 	ui.portEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.portEdit.SetText(strconv.Itoa(ui.config.Service.Port))
+	ui.portEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(ui.portEdit, walk.Rectangle{X: 1, Y: 0, Width: 1, Height: 1})
 
 	keyText, _ := walk.NewLabel(basicGroup)
@@ -372,6 +361,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	ui.apiKeyEdit.SetText(ui.config.APIKey)
 	ui.apiKeyEdit.SetPasswordMode(true)
 	ui.apiKeyEdit.SetToolTipText("客户端连接 /v1 接口需携带 Authorization: Bearer <访问密钥>，留空则不校验")
+	ui.apiKeyEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(ui.apiKeyEdit, walk.Rectangle{X: 3, Y: 0, Width: 1, Height: 1})
 	copyKeyButton, _ := walk.NewPushButton(basicGroup)
 	copyKeyButton.SetText("复制")
@@ -395,6 +385,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(intervalLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
 	ui.intervalEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.intervalEdit.SetText(strconv.Itoa(ui.config.Health.IntervalSeconds))
+	ui.intervalEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(ui.intervalEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
 
 	timeoutLabel, _ := walk.NewLabel(basicGroup)
@@ -402,6 +393,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(timeoutLabel, walk.Rectangle{X: 2, Y: 1, Width: 1, Height: 1})
 	ui.timeoutEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.timeoutEdit.SetText(strconv.Itoa(ui.config.Health.TimeoutSeconds))
+	ui.timeoutEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(ui.timeoutEdit, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
 
 	slowLabel, _ := walk.NewLabel(basicGroup)
@@ -409,6 +401,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	grid.SetRange(slowLabel, walk.Rectangle{X: 4, Y: 1, Width: 1, Height: 1})
 	ui.slowEdit, _ = walk.NewLineEdit(basicGroup)
 	ui.slowEdit.SetText(strconv.Itoa(ui.config.Health.SlowThresholdMs))
+	ui.slowEdit.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
 	grid.SetRange(ui.slowEdit, walk.Rectangle{X: 5, Y: 1, Width: 1, Height: 1})
 
 	// 操作行：四个控件等宽，放入独立 HBox 避免被 grid 的 stretch 列拉伸
@@ -456,7 +449,6 @@ func (ui *MainWindow) buildSettingsPage() error {
 	cgGrid := walk.NewGridLayout()
 	cgGrid.SetMargins(walk.Margins{HNear: 10, VNear: 8, HFar: 10, VFar: 8})
 	cgGrid.SetSpacing(8)
-	cgGrid.SetColumnStretchFactor(1, 1)
 	codexGroup.SetLayout(cgGrid)
 
 	officialRadio, _ := walk.NewRadioButton(codexGroup)
@@ -476,6 +468,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	cgGrid.SetRange(pathLabel, walk.Rectangle{X: 0, Y: 1, Width: 1, Height: 1})
 	ui.codexPathEdit, _ = walk.NewLineEdit(codexGroup)
 	ui.codexPathEdit.SetToolTipText("ChatGPT 可执行文件路径，可手动修改；留空则自动探测")
+	ui.codexPathEdit.SetMinMaxSize(walk.Size{Width: 280, Height: 0}, walk.Size{Width: 280, Height: 0})
 	cgGrid.SetRange(ui.codexPathEdit, walk.Rectangle{X: 1, Y: 1, Width: 1, Height: 1})
 	chooseButton, _ := walk.NewPushButton(codexGroup)
 	chooseButton.SetText("选择")
@@ -488,11 +481,21 @@ func (ui *MainWindow) buildSettingsPage() error {
 	cgGrid.SetRange(detectButton, walk.Rectangle{X: 3, Y: 1, Width: 1, Height: 1})
 	ui.codexDetectButton = detectButton
 
-	applyButton, _ := walk.NewPushButton(codexGroup)
-	applyButton.SetText("写入配置并重启 ChatGPT")
-	applyButton.Clicked().Attach(ui.applyCodexConfig)
-	cgGrid.SetRange(applyButton, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
-	ui.codexApplyButton = applyButton
+	writeButton, _ := walk.NewPushButton(codexGroup)
+	writeButton.SetText("写入配置")
+	writeButton.SetToolTipText("将所选模式写入 ChatGPT 配置文件（不重启）")
+	writeButton.Clicked().Attach(ui.writeCodexConfig)
+	writeButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	cgGrid.SetRange(writeButton, walk.Rectangle{X: 0, Y: 2, Width: 1, Height: 1})
+	ui.codexWriteButton = writeButton
+
+	restartCodexButton, _ := walk.NewPushButton(codexGroup)
+	restartCodexButton.SetText("重启 ChatGPT")
+	restartCodexButton.SetToolTipText("按当前配置关闭并重新启动 ChatGPT（不写入配置）")
+	restartCodexButton.Clicked().Attach(ui.restartCodex)
+	restartCodexButton.SetMinMaxSize(walk.Size{Width: 110, Height: 0}, walk.Size{Width: 110, Height: 0})
+	cgGrid.SetRange(restartCodexButton, walk.Rectangle{X: 1, Y: 2, Width: 1, Height: 1})
+	ui.codexRestartButton = restartCodexButton
 
 	// 操作日志
 	logLabel, _ := walk.NewLabel(page)
@@ -765,8 +768,8 @@ func (ui *MainWindow) refreshCodexStatus() {
 	}
 }
 
-// applyCodexConfig 将所选模式写入 Codex 配置并重启 Codex。
-func (ui *MainWindow) applyCodexConfig() {
+// writeCodexConfig 将所选模式写入 ChatGPT 配置（不重启）。
+func (ui *MainWindow) writeCodexConfig() {
 	mode := codex.ModeOfficial
 	if ui.codexModelPilotRadio.Checked() {
 		mode = codex.ModeModelPilot
@@ -775,21 +778,16 @@ func (ui *MainWindow) applyCodexConfig() {
 	if len(ui.config.ModelRoutes) > 0 {
 		opts.Model = ui.config.ModelRoutes[0].Name
 	}
-	ui.codexApplyButton.SetEnabled(false)
+	ui.codexWriteButton.SetEnabled(false)
 	go func() {
-		// 顺序：先关闭 Codex（避免运行中的 Codex 写回配置覆盖我们的修改），
-		// 再写入配置，最后启动 Codex
+		// 先关闭 ChatGPT，避免运行中的 ChatGPT 写回配置覆盖我们的修改，再写入配置
 		stopErr := codex.StopCodex()
 		var applyErr error
 		if stopErr == nil {
 			applyErr = codex.ApplyMode(mode, opts)
 		}
-		var startErr error
-		if stopErr == nil && applyErr == nil {
-			startErr = codex.StartCodex(strings.TrimSpace(ui.codexPathEdit.Text()))
-		}
 		ui.window.Synchronize(func() {
-			ui.codexApplyButton.SetEnabled(true)
+			ui.codexWriteButton.SetEnabled(true)
 			ui.refreshCodexStatus()
 			if stopErr != nil {
 				ui.appendCodexLog("关闭 ChatGPT 失败：%v", stopErr)
@@ -799,15 +797,36 @@ func (ui *MainWindow) applyCodexConfig() {
 				ui.appendCodexLog("写入配置失败：%v", applyErr)
 				return
 			}
-			if startErr != nil {
-				ui.appendCodexLog("配置已写入，但启动 ChatGPT 失败：%v", startErr)
-				return
-			}
 			label := "官方"
 			if mode == codex.ModeModelPilot {
 				label = "ModelPilot"
 			}
-			ui.appendCodexLog("已关闭 ChatGPT，写入 %s 模式配置并重新启动", label)
+			ui.appendCodexLog("已写入 %s 模式配置", label)
+		})
+	}()
+}
+
+// restartCodex 按当前配置关闭并重新启动 ChatGPT（不写入配置）。
+func (ui *MainWindow) restartCodex() {
+	ui.codexRestartButton.SetEnabled(false)
+	go func() {
+		stopErr := codex.StopCodex()
+		var startErr error
+		if stopErr == nil {
+			startErr = codex.StartCodex(strings.TrimSpace(ui.codexPathEdit.Text()))
+		}
+		ui.window.Synchronize(func() {
+			ui.codexRestartButton.SetEnabled(true)
+			ui.refreshCodexStatus()
+			if stopErr != nil {
+				ui.appendCodexLog("关闭 ChatGPT 失败：%v", stopErr)
+				return
+			}
+			if startErr != nil {
+				ui.appendCodexLog("重启 ChatGPT 失败：%v", startErr)
+				return
+			}
+			ui.appendCodexLog("ChatGPT 已重新启动")
 		})
 	}()
 }
