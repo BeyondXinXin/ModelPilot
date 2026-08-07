@@ -25,9 +25,11 @@ const (
 )
 
 const (
-	providerName = "modelpilot"
-	catalogFile  = "model-catalogs/modelpilot.json"
-	providerKey  = "MODEL_PILOT_API_KEY"
+	// providerName 直接覆盖内置 openai provider（Codex++ 同款做法）：
+	// 桌面端仍认为自己在用官方 provider，保留登录/MCP/插件/Computer Use，
+	// 但流量实际指向 ModelPilot。自定义 provider id（如 modelpilot）会触发
+	// 桌面端的 Windows 设置页并卡住，不能用。
+	providerName = "OpenAI"
 )
 
 // Options 是写入 ModelPilot 模式时需要的信息。
@@ -36,6 +38,8 @@ type Options struct {
 	BaseURL string
 	// Model 是默认模型名，留空则保留 config.toml 现有值。
 	Model string
+	// APIKey 是 ModelPilot 的访问密钥，写入 auth.json 的 OPENAI_API_KEY。
+	APIKey string
 }
 
 // ConfigPath 返回 Codex 的 config.toml 路径，优先使用 CODEX_HOME 环境变量。
@@ -51,6 +55,8 @@ func ConfigPath() string {
 }
 
 // CurrentMode 读取 config.toml 当前使用的连接模式；文件不存在时视为官方模式。
+// ModelPilot 模式的特征：存在 [model_providers.OpenAI] 覆盖段（指向本地网关），
+// 或历史遗留的 model_provider = "modelpilot"。
 func CurrentMode() (Mode, error) {
 	data, err := os.ReadFile(ConfigPath())
 	if err != nil {
@@ -59,16 +65,38 @@ func CurrentMode() (Mode, error) {
 		}
 		return ModeOfficial, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	lines := splitLines(data)
+	if hasSection(lines, "[model_providers."+providerName+"]") {
+		return ModeModelPilot, nil
+	}
+	for _, line := range lines {
 		value := strings.TrimSpace(line)
 		if strings.HasPrefix(value, "model_provider") {
-			if provider := extractQuoted(value); provider == providerName {
+			if provider := extractQuoted(value); provider == "modelpilot" {
 				return ModeModelPilot, nil
 			}
 			return ModeOfficial, nil
 		}
 	}
 	return ModeOfficial, nil
+}
+
+// CurrentModel 读取 config.toml 顶层的 model 配置（仅取第一个 section 之前的行），读不到返回空串。
+func CurrentModel() string {
+	data, err := os.ReadFile(ConfigPath())
+	if err != nil {
+		return ""
+	}
+	for _, line := range splitLines(data) {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") {
+			break
+		}
+		if strings.HasPrefix(trimmed, "model ") || strings.HasPrefix(trimmed, "model=") {
+			return extractQuoted(trimmed)
+		}
+	}
+	return ""
 }
 
 // ApplyMode 将连接模式写入 config.toml，写入前自动备份为 config.toml.bak。
@@ -98,6 +126,75 @@ func ApplyMode(mode Mode, opts Options) error {
 		if err := os.WriteFile(path, updated, 0644); err != nil {
 			return fmt.Errorf("写入配置失败: %w", err)
 		}
+	}
+	// 同步 auth.json：ModelPilot 模式写访问密钥，官方模式清除，恢复账号登录态
+	switch mode {
+	case ModeModelPilot:
+		if err := WriteAuthKey(opts.APIKey); err != nil {
+			return err
+		}
+	case ModeOfficial:
+		if err := ClearAuthKey(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AuthPath 返回 Codex 的 auth.json 路径（与 config.toml 同目录）。
+func AuthPath() string {
+	return filepath.Join(filepath.Dir(ConfigPath()), "auth.json")
+}
+
+// WriteAuthKey 将 ModelPilot 访问密钥写入 auth.json 的 OPENAI_API_KEY，
+// 并把 auth_mode 切为 apikey；保留登录令牌等其余字段（先备份为 auth.json.bak）。
+func WriteAuthKey(key string) error {
+	return updateAuth(func(auth map[string]any) {
+		auth["auth_mode"] = "apikey"
+		auth["OPENAI_API_KEY"] = key
+	})
+}
+
+// ClearAuthKey 清除 auth.json 的 OPENAI_API_KEY 并恢复 auth_mode 为 chatgpt，
+// 使桌面端回到账号登录态。
+func ClearAuthKey() error {
+	return updateAuth(func(auth map[string]any) {
+		auth["auth_mode"] = "chatgpt"
+		auth["OPENAI_API_KEY"] = nil
+	})
+}
+
+// updateAuth 读取 auth.json、应用修改并写回；文件不存在时创建。
+func updateAuth(mutate func(map[string]any)) error {
+	path := AuthPath()
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("读取认证文件失败: %w", err)
+	}
+	var auth map[string]any
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &auth); err != nil {
+			return fmt.Errorf("解析认证文件失败: %w", err)
+		}
+	}
+	if auth == nil {
+		auth = make(map[string]any)
+	}
+	mutate(auth)
+	out, err := json.MarshalIndent(auth, "", "  ")
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(out, data) {
+		return nil
+	}
+	if len(data) > 0 {
+		if err := os.WriteFile(path+".bak", data, 0644); err != nil {
+			return fmt.Errorf("备份认证文件失败: %w", err)
+		}
+	}
+	if err := os.WriteFile(path, out, 0644); err != nil {
+		return fmt.Errorf("写入认证文件失败: %w", err)
 	}
 	return nil
 }
@@ -169,106 +266,6 @@ func DetectCodex() (string, error) {
 	return findCodexExecutable()
 }
 
-// SyncCatalog 将 Codex 模型目录文件（model-catalogs/modelpilot.json）同步为激活模型列表。
-// 保留已有条目的完整定义，新模型使用默认条目；catalog 文件不存在时忽略。
-func SyncCatalog(activeModels []string) error {
-	return syncModelListFile(filepath.Join(filepath.Dir(ConfigPath()), "model-catalogs", "modelpilot.json"), activeModels)
-}
-
-// SyncModelsCache 将 ChatGPT 应用的模型缓存（models_cache.json）同步为激活模型列表。
-// ChatGPT 桌面版优先读取该缓存展示模型列表，catalog 文件仅作后备。
-func SyncModelsCache(activeModels []string) error {
-	return syncModelListFile(filepath.Join(filepath.Dir(ConfigPath()), "models_cache.json"), activeModels)
-}
-
-// syncModelListFile 按激活模型列表重写模型列表文件（catalog 或 models_cache），
-// 保留顶层字段与已有条目的完整定义；文件不存在时忽略。
-func syncModelListFile(path string, activeModels []string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var wrapper map[string]json.RawMessage
-	if err := json.Unmarshal(data, &wrapper); err != nil {
-		return fmt.Errorf("解析模型列表失败: %w", err)
-	}
-	var models []map[string]any
-	if raw, ok := wrapper["models"]; ok {
-		if err := json.Unmarshal(raw, &models); err != nil {
-			return fmt.Errorf("解析模型列表失败: %w", err)
-		}
-	}
-	bySlug := make(map[string]map[string]any, len(models))
-	for _, model := range models {
-		if slug, _ := model["slug"].(string); slug != "" {
-			bySlug[slug] = model
-		}
-	}
-	kept := make([]map[string]any, 0, len(activeModels))
-	for _, name := range activeModels {
-		if model, exists := bySlug[name]; exists {
-			kept = append(kept, model)
-			continue
-		}
-		kept = append(kept, defaultCatalogEntry(name))
-	}
-	payload, err := json.MarshalIndent(wrapper, "", "  ")
-	if err != nil {
-		return err
-	}
-	// 先替换 models 字段再序列化：直接改 wrapper 会丢失顺序，这里用结构化重写
-	return writeModelList(path, payload, kept)
-}
-
-// writeModelList 将 models 数组写回包装结构（保留顶层字段顺序）。
-func writeModelList(path string, payload []byte, models []map[string]any) error {
-	var wrapper map[string]any
-	if err := json.Unmarshal(payload, &wrapper); err != nil {
-		return err
-	}
-	wrapper["models"] = models
-	out, err := json.MarshalIndent(wrapper, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, out, 0644)
-}
-
-// defaultCatalogEntry 为目录中不存在的模型生成默认条目。
-func defaultCatalogEntry(name string) map[string]any {
-	return map[string]any{
-		"slug":                    name,
-		"display_name":            name,
-		"description":             "",
-		"default_reasoning_level": "medium",
-		"supported_reasoning_levels": []map[string]any{
-			{"effort": "low", "description": "Fast responses with lighter reasoning"},
-			{"effort": "medium", "description": "Balanced speed and depth"},
-			{"effort": "high", "description": "Greater reasoning depth"},
-		},
-		"shell_type":                     "shell_command",
-		"visibility":                     "list",
-		"supported_in_api":               true,
-		"priority":                       1000,
-		"additional_speed_tiers":         []string{"fast"},
-		"support_verbosity":              true,
-		"default_verbosity":              "low",
-		"apply_patch_tool_type":          "freeform",
-		"web_search_tool_type":           "text_and_image",
-		"supports_parallel_tool_calls":   true,
-		"supports_image_detail_original": true,
-		"context_window":                 200000,
-		"max_context_window":             200000,
-		"comp_hash":                      "2000",
-		"effective_context_window_percent": 95,
-		"input_modalities":               []string{"text"},
-		"supports_search_tool":           true,
-		"use_responses_lite":             true,
-		"tool_mode":                      "code_mode_only",
-		"multi_agent_version":            "v2",
-	}
-}
-
 // launchCodex 启动 Codex：优先通过 MSIX 应用 ID（Get-StartApps），再尝试常见安装路径。
 func launchCodex() error {
 	out, err := exec.Command("powershell", "-NoProfile", "-Command",
@@ -295,11 +292,16 @@ func launchCodex() error {
 	return nil
 }
 
-// applyModelPilot 将配置改为 ModelPilot 模式：更新 model_provider/model/model_catalog_json，
-// 确保 [model_providers.modelpilot] 段存在。
+// applyModelPilot 将配置改为 ModelPilot 模式：覆盖内置 OpenAI provider 指向本地网关，
+// 保持 model_provider = "OpenAI" 不变（桌面端继续走官方登录/MCP/插件等能力），
+// 认证走 auth.json 的 OPENAI_API_KEY（requires_openai_auth）。
+// 不注入 model_catalog_json：桌面端下拉有官方硬编码白名单，第三方模型靠顶层 model 指定，
+// 选择器显示 Custom 即可，同时清理历史遗留的 catalog 配置行。
 func applyModelPilot(lines []string, opts Options) []string {
+	// 幂等：先移除旧的 [model_providers.OpenAI] 段，稍后在文件末尾重写
+	lines = removeSection(lines, "[model_providers."+providerName+"]")
 	var result []string
-	providerSet, modelSet, catalogSet := false, false, false
+	providerSet, modelSet := false, false
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		switch {
@@ -307,10 +309,7 @@ func applyModelPilot(lines []string, opts Options) []string {
 			result = append(result, `model_provider = "`+providerName+`"`)
 			providerSet = true
 		case strings.HasPrefix(trimmed, "model_catalog_json"):
-			if !catalogSet {
-				result = append(result, `model_catalog_json = "`+catalogFile+`"`)
-				catalogSet = true
-			}
+			// 清理历史遗留的 catalog 配置行，不再注入
 		case strings.HasPrefix(trimmed, "model ") || strings.HasPrefix(trimmed, "model="):
 			if opts.Model != "" && !modelSet {
 				result = append(result, `model = "`+opts.Model+`"`)
@@ -322,43 +321,58 @@ func applyModelPilot(lines []string, opts Options) []string {
 			result = append(result, line)
 		}
 	}
+	var topLevel []string
 	if !providerSet {
-		result = append(result, `model_provider = "`+providerName+`"`)
+		topLevel = append(topLevel, `model_provider = "`+providerName+`"`)
 	}
 	if !modelSet && opts.Model != "" {
-		result = append(result, `model = "`+opts.Model+`"`)
+		topLevel = append(topLevel, `model = "`+opts.Model+`"`)
 	}
-	if !catalogSet {
-		result = append(result, `model_catalog_json = "`+catalogFile+`"`)
-	}
-	if !hasSection(lines, "[model_providers."+providerName+"]") {
-		result = append(result, "", "[model_providers."+providerName+"]",
-			`name = "ModelPilot"`,
-			`base_url = "`+opts.BaseURL+`"`,
-			`wire_api = "responses"`,
-			`env_key = "`+providerKey+`"`,
-			`env_key_instructions = "Set `+providerKey+` to the access key shown in the ModelPilot Settings page."`)
-	}
+	result = insertTopLevelKeys(result, topLevel)
+	result = append(result, "", "[model_providers."+providerName+"]",
+		`name = "ModelPilot"`,
+		`base_url = "`+opts.BaseURL+`"`,
+		`wire_api = "responses"`,
+		`requires_openai_auth = true`)
 	return result
 }
 
-// applyOfficial 将配置改为官方模式：model_provider 指向官方，删除自定义 catalog 与 modelpilot 段。
+// insertTopLevelKeys 将键值行插入到顶层区域：优先紧跟已有的 model_provider 行，
+// 否则插到第一个 [section] 之前，确保不会被 TOML 解析归入某个段。
+func insertTopLevelKeys(lines, additions []string) []string {
+	insertAt := -1
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "model_provider") {
+			insertAt = i + 1
+			break
+		}
+	}
+	if insertAt < 0 {
+		insertAt = len(lines)
+		for i, line := range lines {
+			if strings.HasPrefix(strings.TrimSpace(line), "[") {
+				insertAt = i
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(lines)+len(additions))
+	out = append(out, lines[:insertAt]...)
+	out = append(out, additions...)
+	out = append(out, lines[insertAt:]...)
+	return out
+}
+
+// applyOfficial 将配置改为官方模式：移除 OpenAI provider 覆盖段与自定义 catalog，
+// model_provider 指回内置 openai。
 func applyOfficial(lines []string) []string {
+	lines = removeSection(lines, "[model_providers."+providerName+"]")
+	// 兼容旧版：同时清理历史遗留的 [model_providers.modelpilot] 段
+	lines = removeSection(lines, "[model_providers.modelpilot]")
 	var result []string
-	inProviderSection := false
 	providerSet := false
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			if trimmed == "[model_providers."+providerName+"]" {
-				inProviderSection = true
-				continue
-			}
-			inProviderSection = false
-		}
-		if inProviderSection {
-			continue
-		}
 		switch {
 		case strings.HasPrefix(trimmed, "model_provider"):
 			result = append(result, `model_provider = "openai"`)
@@ -371,6 +385,23 @@ func applyOfficial(lines []string) []string {
 	}
 	if !providerSet {
 		result = append(result, `model_provider = "openai"`)
+	}
+	return result
+}
+
+// removeSection 删除指定 TOML 段（从段头到下一个段头之前）。
+func removeSection(lines []string, header string) []string {
+	var result []string
+	inSection := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inSection = trimmed == header
+		}
+		if inSection {
+			continue
+		}
+		result = append(result, line)
 	}
 	return result
 }

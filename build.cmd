@@ -10,6 +10,10 @@ exit /b 1
 
 :go_found
 
+rem 编译前先结束正在运行的 ModelPilot，否则链接器无法覆盖占用中的 exe，会残留 ModelPilot.exe~
+taskkill /f /im ModelPilot.exe >nul 2>nul
+if exist ModelPilot.exe~ del /f /q ModelPilot.exe~
+
 if not exist assets\modelpilot.ico "%GO_EXE%" run .\cmd\makeicon
 if errorlevel 1 exit /b 1
 

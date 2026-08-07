@@ -35,8 +35,9 @@ const (
 // 设置页控件统一固定尺寸：所有按钮等宽、所有输入框等宽（访问密钥为两倍宽）。
 // 控件均固定宽度靠左排列，窗口水平拉伸时仅右侧留白变化（类似 Qt 弹簧效果）。
 const (
-	settingWidth = 110              // 按钮与普通输入框统一宽度
-	keyEditWidth = settingWidth * 2 // 访问密钥输入框宽度
+	settingWidth   = 110              // 按钮与普通输入框统一宽度
+	keyEditWidth   = settingWidth * 2 // 访问密钥输入框宽度
+	codexPathWidth = settingWidth * 3 // ChatGPT 路径输入框宽度（需容纳完整路径）
 )
 
 type MainWindow struct {
@@ -71,8 +72,8 @@ type MainWindow struct {
 	// Codex 页
 	codexOfficialRadio   *walk.RadioButton
 	codexModelPilotRadio *walk.RadioButton
-	codexWriteButton     *walk.PushButton
-	codexRestartButton   *walk.PushButton
+	codexModelCombo      *walk.ComboBox
+	codexApplyButton     *walk.PushButton
 	codexLogEdit         *walk.TextEdit
 	codexPathEdit        *walk.LineEdit
 	codexDetectButton    *walk.PushButton
@@ -583,7 +584,7 @@ func (ui *MainWindow) buildSettingsPage() error {
 	_ = pathLabel.SetMinMaxSize(walk.Size{Width: pathWidth, Height: 0}, walk.Size{Width: pathWidth, Height: 0})
 	ui.codexPathEdit, _ = walk.NewLineEdit(codexRow2)
 	ui.codexPathEdit.SetToolTipText("ChatGPT 可执行文件路径，可手动修改；留空则自动探测")
-	ui.codexPathEdit.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
+	ui.codexPathEdit.SetMinMaxSize(walk.Size{Width: codexPathWidth, Height: 0}, walk.Size{Width: codexPathWidth, Height: 0})
 	chooseButton, _ := walk.NewPushButton(codexRow2)
 	chooseButton.SetText("选择")
 	chooseButton.SetToolTipText("打开文件对话框手动选择 ChatGPT 可执行文件")
@@ -596,24 +597,33 @@ func (ui *MainWindow) buildSettingsPage() error {
 	ui.codexDetectButton = detectButton
 	_, _ = walk.NewHSpacer(codexRow2)
 
-	// 第 3 行：写入配置、重启 ChatGPT
+	// 第 3 行：默认模型（ChatGPT 下拉白名单之外的模型靠这里指定）
+	codexRowModel, _ := walk.NewComposite(codexGroup)
+	codexRowModelLayout := walk.NewHBoxLayout()
+	codexRowModelLayout.SetMargins(walk.Margins{})
+	codexRowModelLayout.SetSpacing(8)
+	codexRowModel.SetLayout(codexRowModelLayout)
+	modelLabel, _ := walk.NewLabel(codexRowModel)
+	modelLabel.SetText("默认模型")
+	modelLabelWidth := walk.SizeTo96DPI(modelLabel.SizeHint(), modelLabel.DPI()).Width
+	_ = modelLabel.SetMinMaxSize(walk.Size{Width: modelLabelWidth, Height: 0}, walk.Size{Width: modelLabelWidth, Height: 0})
+	ui.codexModelCombo, _ = walk.NewComboBox(codexRowModel)
+	ui.codexModelCombo.SetToolTipText("写入 ModelPilot 模式时使用的模型；ChatGPT 下拉只认官方白名单模型，其余模型通过这里指定后照常使用")
+	ui.codexModelCombo.SetMinMaxSize(walk.Size{Width: codexPathWidth, Height: 0}, walk.Size{Width: codexPathWidth, Height: 0})
+	_, _ = walk.NewHSpacer(codexRowModel)
+
+	// 第 4 行：应用并重启（写入配置 + 重启 ChatGPT）
 	codexRow3, _ := walk.NewComposite(codexGroup)
 	codexRow3Layout := walk.NewHBoxLayout()
 	codexRow3Layout.SetMargins(walk.Margins{})
 	codexRow3Layout.SetSpacing(8)
 	codexRow3.SetLayout(codexRow3Layout)
-	writeButton, _ := walk.NewPushButton(codexRow3)
-	writeButton.SetText("写入配置")
-	writeButton.SetToolTipText("将所选模式写入 ChatGPT 配置文件（不重启）")
-	writeButton.Clicked().Attach(ui.writeCodexConfig)
-	writeButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	ui.codexWriteButton = writeButton
-	restartCodexButton, _ := walk.NewPushButton(codexRow3)
-	restartCodexButton.SetText("重启 ChatGPT")
-	restartCodexButton.SetToolTipText("按当前配置关闭并重新启动 ChatGPT（不写入配置）")
-	restartCodexButton.Clicked().Attach(ui.restartCodex)
-	restartCodexButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
-	ui.codexRestartButton = restartCodexButton
+	applyButton, _ := walk.NewPushButton(codexRow3)
+	applyButton.SetText("应用并重启")
+	applyButton.SetToolTipText("将所选模式与默认模型写入 ChatGPT 配置，然后重启 ChatGPT 生效")
+	applyButton.Clicked().Attach(ui.applyCodexConfig)
+	applyButton.SetMinMaxSize(walk.Size{Width: settingWidth, Height: 0}, walk.Size{Width: settingWidth, Height: 0})
+	ui.codexApplyButton = applyButton
 	_, _ = walk.NewHSpacer(codexRow3)
 
 	// 操作日志
@@ -887,28 +897,71 @@ func (ui *MainWindow) refreshCodexStatus() {
 			ui.codexPathEdit.SetText(path)
 		}
 	}
+	ui.refreshCodexModelCombo()
 }
 
-// writeCodexConfig 将所选模式写入 ChatGPT 配置（不重启）。
-func (ui *MainWindow) writeCodexConfig() {
+// refreshCodexModelCombo 刷新默认模型下拉：激活模型列表 + config.toml 当前模型（若不在列表中）。
+func (ui *MainWindow) refreshCodexModelCombo() {
+	if ui.codexModelCombo == nil {
+		return
+	}
+	routes := config.DeriveRoutes(ui.config.Providers, nil)
+	names := make([]string, 0, len(routes)+1)
+	for _, route := range routes {
+		names = append(names, route.Name)
+	}
+	current := codex.CurrentModel()
+	index := 0
+	found := false
+	for i, name := range names {
+		if name == current {
+			index = i
+			found = true
+			break
+		}
+	}
+	if current != "" && !found {
+		names = append(names, current)
+		index = len(names) - 1
+	}
+	if err := ui.codexModelCombo.SetModel(names); err != nil {
+		return
+	}
+	ui.codexModelCombo.SetCurrentIndex(index)
+}
+
+// applyCodexConfig 将所选模式与默认模型写入 ChatGPT 配置，然后重启 ChatGPT 生效。
+func (ui *MainWindow) applyCodexConfig() {
 	mode := codex.ModeOfficial
 	if ui.codexModelPilotRadio.Checked() {
 		mode = codex.ModeModelPilot
 	}
-	opts := codex.Options{BaseURL: ui.router.Address() + "/v1"}
-	if len(ui.config.ModelRoutes) > 0 {
+	opts := codex.Options{BaseURL: ui.router.Address() + "/v1", APIKey: ui.config.APIKey}
+	// 优先使用默认模型下拉框的选择，其次才回退到第一个路由
+	if ui.codexModelCombo != nil {
+		if names, ok := ui.codexModelCombo.Model().([]string); ok {
+			idx := ui.codexModelCombo.CurrentIndex()
+			if idx >= 0 && idx < len(names) && strings.TrimSpace(names[idx]) != "" {
+				opts.Model = strings.TrimSpace(names[idx])
+			}
+		}
+	}
+	if opts.Model == "" && len(ui.config.ModelRoutes) > 0 {
 		opts.Model = ui.config.ModelRoutes[0].Name
 	}
-	ui.codexWriteButton.SetEnabled(false)
+	ui.codexApplyButton.SetEnabled(false)
 	go func() {
-		// 先关闭 ChatGPT，避免运行中的 ChatGPT 写回配置覆盖我们的修改，再写入配置
+		// 先关闭 ChatGPT，避免运行中的 ChatGPT 写回配置覆盖我们的修改
 		stopErr := codex.StopCodex()
-		var applyErr error
+		var applyErr, startErr error
 		if stopErr == nil {
 			applyErr = codex.ApplyMode(mode, opts)
+			if applyErr == nil {
+				startErr = codex.StartCodex(strings.TrimSpace(ui.codexPathEdit.Text()))
+			}
 		}
 		ui.window.Synchronize(func() {
-			ui.codexWriteButton.SetEnabled(true)
+			ui.codexApplyButton.SetEnabled(true)
 			ui.refreshCodexStatus()
 			if stopErr != nil {
 				ui.appendCodexLog("关闭 ChatGPT 失败：%v", stopErr)
@@ -918,36 +971,15 @@ func (ui *MainWindow) writeCodexConfig() {
 				ui.appendCodexLog("写入配置失败：%v", applyErr)
 				return
 			}
-			label := "官方"
-			if mode == codex.ModeModelPilot {
-				label = "ModelPilot"
-			}
-			ui.appendCodexLog("已写入 %s 模式配置", label)
-		})
-	}()
-}
-
-// restartCodex 按当前配置关闭并重新启动 ChatGPT（不写入配置）。
-func (ui *MainWindow) restartCodex() {
-	ui.codexRestartButton.SetEnabled(false)
-	go func() {
-		stopErr := codex.StopCodex()
-		var startErr error
-		if stopErr == nil {
-			startErr = codex.StartCodex(strings.TrimSpace(ui.codexPathEdit.Text()))
-		}
-		ui.window.Synchronize(func() {
-			ui.codexRestartButton.SetEnabled(true)
-			ui.refreshCodexStatus()
-			if stopErr != nil {
-				ui.appendCodexLog("关闭 ChatGPT 失败：%v", stopErr)
-				return
-			}
 			if startErr != nil {
 				ui.appendCodexLog("重启 ChatGPT 失败：%v", startErr)
 				return
 			}
-			ui.appendCodexLog("ChatGPT 已重新启动")
+			label := "官方"
+			if mode == codex.ModeModelPilot {
+				label = "ModelPilot（模型：" + opts.Model + "）"
+			}
+			ui.appendCodexLog("已应用 %s 模式并重启 ChatGPT", label)
 		})
 	}()
 }
@@ -993,6 +1025,8 @@ func (ui *MainWindow) applyRoutes(routes []config.ModelRoute) {
 	}
 }
 
+// syncCodexModels 已移除：不再注入 catalog/模型缓存，第三方模型通过默认模型指定。
+
 func (ui *MainWindow) applyConfig() error {
 	if err := config.Save(ui.baseDir, ui.config); err != nil {
 		walk.MsgBox(ui.window, "配置未保存", err.Error(), walk.MsgBoxIconError)
@@ -1000,18 +1034,6 @@ func (ui *MainWindow) applyConfig() error {
 	}
 	ui.router.UpdateConfig(ui.config)
 	ui.monitor.UpdateConfig(ui.config)
-	// 同步 Codex 模型目录与激活模型一致
-	routes := config.DeriveRoutes(ui.config.Providers, nil)
-	modelNames := make([]string, 0, len(routes))
-	for _, route := range routes {
-		modelNames = append(modelNames, route.Name)
-	}
-	if err := codex.SyncCatalog(modelNames); err != nil {
-		ui.logger.Printf("同步 Codex 模型目录失败: %v", err)
-	}
-	if err := codex.SyncModelsCache(modelNames); err != nil {
-		ui.logger.Printf("同步 ChatGPT 模型缓存失败: %v", err)
-	}
 	ui.refresh()
 	return nil
 }
