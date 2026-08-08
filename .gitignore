@@ -4,4 +4,5 @@ dist/
 *.log
 .tools/
 config/config.yaml
+backups/
 logs/*.log
